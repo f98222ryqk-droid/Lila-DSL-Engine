@@ -1,0 +1,10 @@
+// F6c runtime rejection fixture: a non-literal out-of-range dd must be
+// rejected by q32_from_dd with a clear diagnostic (runtime panic / non-zero).
+game { title: "F6CREJR"  width: 64  height: 64  wrap: false }
+global { a: i64 }
+fn init() {
+  let x = 3000000000.0d;
+  let d = dd(x);
+  a = q32_from_dd(d);
+}
+fn update() { }

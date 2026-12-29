@@ -328,6 +328,12 @@ fn old_stmt(ctx: &Ctx, code: &Code, pc: u32) -> (String, usize, usize) {
         op if op == crate::codegen::OP_RET_GET_DD => {
             "{ st->stack[st->sp++]=st->ret_val; st->stack[st->sp++]=lila_ret_dd_lo_get(); }".to_string()
         }
+        op if op == crate::codegen::OP_DD_FROM_Q32 => {
+            "{ uint64_t raw=st->stack[--st->sp]; LilaDD r=lila_dd_from_q32((int64_t)raw); st->stack[st->sp++]=r.hi; st->stack[st->sp++]=r.lo; }".to_string()
+        }
+        op if op == crate::codegen::OP_Q32_FROM_DD => {
+            "{ uint64_t lo=st->stack[--st->sp]; uint64_t hi=st->stack[--st->sp]; st->stack[st->sp++]=(uint64_t)lila_q32_from_dd(hi, lo); }".to_string()
+        }
         op if op == crate::codegen::OP_CALL_FN => {
             // a = callee idx, b = arg cells (already on the stack)
             format!("lila_call_fn({}, {}, st);", instr.a, instr.b)
@@ -450,6 +456,8 @@ fn old_stmt(ctx: &Ctx, code: &Code, pc: u32) -> (String, usize, usize) {
         || instr.op == crate::codegen::OP_RET_DD
         || instr.op == crate::codegen::OP_RET_GET_DD
         || instr.op == crate::codegen::OP_I64_FROM_FIXED
+        || instr.op == crate::codegen::OP_DD_FROM_Q32
+        || instr.op == crate::codegen::OP_Q32_FROM_DD
         // v54: the i64/u64 family lowers through the bridge helpers
         || (crate::codegen::OP_I64_ADD..=crate::codegen::OP_F642U64).contains(&instr.op);
     if special {

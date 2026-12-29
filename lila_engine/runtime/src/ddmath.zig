@@ -506,6 +506,68 @@ pub fn toI64(a: DD) i64 {
     return @intFromFloat(v);
 }
 
+/// F6c: exact Q32.32 raw -> dd (value = raw / 2^32).
+/// The signed raw i64 is split into exact 32-bit halves; both convert to f64
+/// without rounding and the twoSum pair stores the exact value. No f32 and no
+/// i64->f64 value conversion (dd.fromI64) is involved.
+pub fn fromQ32(raw: i64) DD {
+    if (raw == 0) return ZERO;
+    const neg = raw < 0;
+    const mag: u64 = if (neg) @as(u64, @intCast(-(raw + 1))) + 1 else @as(u64, @intCast(raw));
+    const hi32: u64 = mag >> 32;
+    const lo32: u64 = mag & 0xFFFF_FFFF;
+    const hf: f64 = @floatFromInt(hi32);
+    const lf: f64 = @as(f64, @floatFromInt(lo32)) * (1.0 / 4294967296.0);
+    const r = twoSum(hf, lf); // exact sum: hf (<=31 bits) + lf (32 bits scaled)
+    return if (neg) negDD(r) else canon(r);
+}
+
+/// F6c: dd -> Q32.32 raw, truncated toward zero in ONE step from the hi+lo
+/// pair (never hi rounded twice, never through f32/i64 value conversions).
+/// Returns null for NaN/Inf and for values outside the conservative input
+/// range [-2^31, 2^31); -2^31 itself maps to raw i64 min.
+pub fn toQ32(a: DD) ?i64 {
+    const x = canon(a);
+    if (isNanDD(x) or isInf(x.hi) or isInf(x.lo)) return null;
+    const lim: f64 = 2147483648.0; // 2^31
+    if (x.hi < -lim) return null;
+    if (x.hi == -lim and x.lo < 0.0) return null;
+    if (x.hi > lim) return null;
+    if (x.hi == lim and x.lo >= 0.0) return null;
+    if (x.hi == -lim and x.lo == 0.0) return -9223372036854775807 - 1;
+    if (x.hi == lim) {
+        // 0 > x.lo here: value is just below 2^31. The scaled hi is 2^63,
+        // which does not fit i64; floor(2^63 + ls) = i64max + 1 + floor(ls).
+        const ls = x.lo * 4294967296.0;
+        const fl: i64 = @intFromFloat(@floor(ls));
+        return 9223372036854775807 + (1 + fl);
+    }
+    // Scale both components by 2^32 exactly (power-of-two multiply; the
+    // range check above keeps every magnitude below 2^63).
+    const hs = x.hi * 4294967296.0;
+    const ls = x.lo * 4294967296.0;
+    // Split each scaled component into an integer part toward zero and an
+    // exact fractional part, combine integer parts in i64, then apply the
+    // exact floor/ceil of the fractional sum (one rounding step from hi+lo).
+    const htr = @trunc(hs);
+    const ltr = @trunc(ls);
+    const hi_int: i64 = @intFromFloat(htr);
+    const lo_int: i64 = @intFromFloat(ltr);
+    const fs = twoSum(hs - htr, ls - ltr);
+    const neg = (x.hi < 0.0) or (x.hi == 0.0 and x.lo < 0.0);
+    var adjust: i64 = 0;
+    if (neg) {
+        var cl = @ceil(fs.hi);
+        if (fs.hi == cl and fs.lo > 0.0) cl += 1.0;
+        adjust = @intFromFloat(cl);
+    } else {
+        var fl = @floor(fs.hi);
+        if (fs.hi == fl and fs.lo < 0.0) fl -= 1.0;
+        adjust = @intFromFloat(fl);
+    }
+    return hi_int + lo_int + adjust;
+}
+
 pub fn fromF32(bits: u32) DD {
     const f: f32 = @bitCast(bits);
     if (f != f) return nanDD();

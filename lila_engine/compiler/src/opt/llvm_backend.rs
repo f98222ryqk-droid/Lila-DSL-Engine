@@ -460,6 +460,27 @@ fn lower_instr(e: &mut E, instr: &Instr, pc: u32, next_pc: u32, _end_pc: u32) ->
             e.push64(&rl);
             next
         }
+        OP_DD_FROM_Q32 => {
+            // F6c: Q32.32 raw i64 cell -> two-cell dd pair via shared kernel.
+            let raw = e.pop64();
+            let r = e.v();
+            e.w(&format!("{} = call %LilaDD @lila_dd_from_q32(i64 {})", r, raw));
+            let rh = e.v(); let rl = e.v();
+            e.w(&format!("{} = extractvalue %LilaDD {}, 0", rh, r));
+            e.w(&format!("{} = extractvalue %LilaDD {}, 1", rl, r));
+            e.push64(&rh);
+            e.push64(&rl);
+            next
+        }
+        OP_Q32_FROM_DD => {
+            // F6c: two-cell dd pair -> Q32.32 raw i64 cell.
+            let lo = e.pop64();
+            let hi = e.pop64();
+            let r = e.v();
+            e.w(&format!("{} = call i64 @lila_q32_from_dd(i64 {}, i64 {})", r, hi, lo));
+            e.push64(&r);
+            next
+        }
         OP_I64_FROM_FIXED => {
             // F6b: Q24.8 raw cell -> full i64 via the shared core.zig kernel.
             let v = e.pop();
@@ -3548,6 +3569,8 @@ const RUNTIME_DECLS: &[&str] = &[
     "declare i32 @lila_i64_ge_s(i64, i64)",
     "declare i32 @lila_i64_ge_u(i64, i64)",
     "declare i64 @lila_i2i64(i32)",
+    "declare %LilaDD @lila_dd_from_q32(i64)",
+    "declare i64 @lila_q32_from_dd(i64, i64)",
     "declare i64 @lila_i64_from_fixed(i32)",
     "declare i32 @lila_i642i(i64)",
     "declare i64 @lila_u2i64(i32)",

@@ -1865,6 +1865,8 @@ pub const OP_RET_DD: u16 = 0xFE21;
 pub const OP_RET_GET_DD: u16 = 0xFE22;
 // F6b — Lane A window 0xFE23: direct i64(Q24.8 fixed) conversion.
 pub const OP_I64_FROM_FIXED: u16 = 0xFE23;
+pub const OP_DD_FROM_Q32: u16 = 0xFE24;
+pub const OP_Q32_FROM_DD: u16 = 0xFE25;
 pub const OP_PUSH64: u16 = 0xFE12; // F4: pool_u16 -> one 64-bit cell (two pool u32 words: lo, hi)
 pub const MATH_F64_FMA: i32 = 0;
 pub const MATH_F32_MIN: i32 = 1;
@@ -2439,6 +2441,8 @@ pub fn opName(op: u16) ?[]const u8 {
         OP_RET_DD => "RET_DD",
         OP_RET_GET_DD => "RET_GET_DD",
         OP_I64_FROM_FIXED => "I64_FROM_FIXED",
+        OP_DD_FROM_Q32 => "DD_FROM_Q32",
+        OP_Q32_FROM_DD => "Q32_FROM_DD",
         OP_F64_EQ => "F64_EQ",
         OP_F64_NE => "F64_NE",
         OP_F64_LT => "F64_LT",

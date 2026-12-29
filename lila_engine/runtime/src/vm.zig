@@ -4403,6 +4403,19 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
                 pushDD(dd.fmaDD(av, bv, cv));
             } else @panic("DD_FMA: dd kernels disabled (DD_KERNELS=false)");
         },
+        c.OP_DD_FROM_Q32 => {
+            if (comptime cfg.DD_KERNELS) {
+                const raw = popU64();
+                pushDD(dd.fromQ32(@bitCast(raw)));
+            } else @panic("DD_FROM_Q32: dd kernels disabled (DD_KERNELS=false)");
+        },
+        c.OP_Q32_FROM_DD => {
+            if (comptime cfg.DD_KERNELS) {
+                const av = popDD();
+                const r = dd.toQ32(av) orelse @panic("q32_from_dd: dd value out of Q32.32 range [-2147483648, 2147483648)");
+                push64(@bitCast(r));
+            } else @panic("Q32_FROM_DD: dd kernels disabled (DD_KERNELS=false)");
+        },
         c.OP_ITER_POP => {
             // break out of an entity for-loop: drop the innermost iterator.
             // FOR_ADV would otherwise pop it at loop end; breaking past it

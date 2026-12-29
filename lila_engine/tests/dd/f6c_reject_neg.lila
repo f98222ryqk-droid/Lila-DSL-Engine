@@ -1,0 +1,7 @@
+// F6c negative fixture: a dd literal < -2^31 must fail q32_from_dd at compile time.
+game { title: "F6CREJN"  width: 64  height: 64  wrap: false }
+global { a: i64 }
+fn init() {
+  a = q32_from_dd(-2147483648.0001dd);
+}
+fn update() { }

@@ -73,6 +73,30 @@ pub(crate) fn engine_reg_type(name: &str) -> Option<VT> {
     }
 }
 
+/// F6c: recognize a dd literal (and its unary negation) so an out-of-range
+/// q32_from_dd literal gets a compile-time diagnostic, like v54's i64(1.5).
+fn dd_lit_pair(e: &Expr) -> Option<(f64, f64)> {
+    match e {
+        Expr::Call(n, args) if n == "dd_lit" && args.len() == 2 => match (&args[0], &args[1]) {
+            (Expr::F64Lit(h), Expr::F64Lit(l)) => Some((f64::from_bits(*h), f64::from_bits(*l))),
+            _ => None,
+        },
+        Expr::Unary(UnOp::Neg, inner) => dd_lit_pair(inner).map(|(h, l)| (-h, -l)),
+        _ => None,
+    }
+}
+
+fn dd_lit_out_of_q32(e: &Expr) -> bool {
+    let Some((h, l)) = dd_lit_pair(e) else { return false; };
+    if !h.is_finite() || !l.is_finite() { return true; }
+    let lim = 2147483648.0_f64; // 2^31, the exclusive upper bound
+    if h < -lim { return true; }
+    if h == -lim && l < 0.0 { return true; }
+    if h > lim { return true; }
+    if h == lim && l >= 0.0 { return true; }
+    false
+}
+
 pub fn expr_type(e: &Expr, env: &[(String, VT)], f: &FnInfo, r: &CtxRefs) -> Result<VT, String> {
     match e {
         Expr::IntLit(_) => Ok(VT::Int),
@@ -801,6 +825,28 @@ pub(crate) fn check_builtin(name: &str, args: &[Expr], env: &[(String, VT)], f: 
                 return Err(format!("line {}: {}() needs {:?}, got {:?}", crate::diag::cur_pos(), name, want, vt));
             }
             Ok(ret)
+        }
+        // F6c: direct dd <-> Q32.32 conversions (new Lane A opcodes
+        // DD_FROM_Q32 / Q32_FROM_DD). Q32.32 stays the raw i64 type.
+        "q32_to_dd" | "q32_from_dd" => {
+            if args.len() != 1 {
+                return Err(format!("line {}: {}() takes one argument", crate::diag::cur_pos(), name));
+            }
+            let vt = expr_type(&args[0], env, f, r)?;
+            if name == "q32_to_dd" {
+                if vt != VT::I64 {
+                    return Err(format!("line {}: q32_to_dd() needs i64 Q32.32 raw, got {:?}", crate::diag::cur_pos(), vt));
+                }
+                Ok(VT::DD)
+            } else {
+                if vt != VT::DD {
+                    return Err(format!("line {}: q32_from_dd() needs dd, got {:?}", crate::diag::cur_pos(), vt));
+                }
+                if dd_lit_out_of_q32(&args[0]) {
+                    return Err(format!("line {}: q32_from_dd() out of range: dd must be in [-2147483648, 2147483648) (Q32.32 truncation range)", crate::diag::cur_pos()));
+                }
+                Ok(VT::I64)
+            }
         }
         "q32_add" | "q32_sub" | "q32_mul" | "q32_div" | "q32_sqrt"
         | "q32_eq" | "q32_ne" | "q32_lt" | "q32_gt" | "q32_le" | "q32_ge" => {

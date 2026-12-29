@@ -1,0 +1,57 @@
+// F6c direct dd <-> Q32.32 corner probe.
+// Each case prints:
+//   q32_to_dd(q)                    exact dd decimal for raw q / 2^32
+//   dd(q32_from_dd(q32_to_dd(q)))   exact integer (must equal q)
+//   dd(q32_from_dd(q2 +/- 0.75 raw LSB))  fraction case, must truncate to q2 = q >> 1
+// The last line prints the count of round-trip/fraction mismatches (expected 0).
+game { title: "F6CPROBE"  width: 64  height: 64  wrap: false }
+global {
+  done: fixed = 0.0
+  bad: i64
+  acc: i64
+}
+
+fn frac_trunc(q: i64) {
+    let q2 = q >> 1i64;
+    let frac = q32_to_dd(3i64) / dd(4.0d);
+    if (q2 < 0i64) {
+        return q32_from_dd(q32_to_dd(q2) - frac);
+    }
+    return q32_from_dd(q32_to_dd(q2) + frac);
+}
+
+fn corner(q: i64) {
+    let d = q32_to_dd(q);
+    let rt = q32_from_dd(d);
+    let qt = frac_trunc(q);
+    print(d);
+    print(dd(rt));
+    print(dd(qt));
+    acc = acc * 1000003i64 + rt;
+    acc = acc * 1000003i64 + qt;
+    if (rt != q) { return 1i64; }
+    let q2 = q >> 1i64;
+    if (qt != q2) { return 1i64; }
+    return 0i64;
+}
+
+fn init() { }
+
+fn update() {
+    if (done == 0.0) {
+        done = 1.0;
+        bad = bad + corner(0i64);
+        bad = bad + corner(1i64);
+        bad = bad + corner(-1i64);
+        bad = bad + corner(4294967295i64);
+        bad = bad + corner(4294967296i64);
+        bad = bad + corner(-4294967296i64);
+        bad = bad + corner(-4294967297i64);
+        bad = bad + corner(2147483648i64);
+        bad = bad + corner(-2147483648i64);
+        bad = bad + corner(1099511627776i64);
+        bad = bad + corner(9223372036854775807i64);
+        bad = bad + corner(-9223372036854775807i64 - 1i64);
+        print(dd(bad));
+    }
+}

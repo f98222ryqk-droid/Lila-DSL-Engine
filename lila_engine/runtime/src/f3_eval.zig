@@ -47,6 +47,25 @@ export fn f3_fma(ah: u64, al: u64, bh: u64, bl: u64, ch: u64, cl: u64, out_hi: *
     store(out_hi, out_lo, dd.fmaDD(a, b, c));
 }
 
+/// F6c native oracle: exact Q32.32 raw -> canonical dd bits.
+export fn f3_q32_to_dd(raw: i64, out_hi: *u64, out_lo: *u64) void {
+    const r = dd.fromQ32(raw);
+    out_hi.* = @bitCast(r.hi);
+    out_lo.* = @bitCast(r.lo);
+}
+
+/// F6c native oracle: dd -> Q32.32 raw (trunc toward zero, one step from
+/// hi+lo); out_ok is 0 when the input is rejected (out of range / NaN / Inf).
+export fn f3_dd_to_q32(ah: u64, al: u64, out_ok: *u32) i64 {
+    const a = dd.DD{ .hi = @bitCast(ah), .lo = @bitCast(al) };
+    if (dd.toQ32(a)) |r| {
+        out_ok.* = 1;
+        return r;
+    }
+    out_ok.* = 0;
+    return 0;
+}
+
 export fn f3_from_string(s: [*]const u8, len: u32, out_hi: *u64, out_lo: *u64) void {
     const r = dd.fromString(s[0..len]);
     out_hi.* = @bitCast(r.hi);

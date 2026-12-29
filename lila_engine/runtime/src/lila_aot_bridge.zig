@@ -2289,6 +2289,12 @@ pub fn lila_dd_to_i64(ah: u64, al: u64) callconv(.c) i64 { return dd.toI64(ddIn(
 pub fn lila_dd_from_f32(x: u32) callconv(.c) LilaDD { return ddOut(dd.fromF32(x)); }
 pub fn lila_dd_to_f32(ah: u64, al: u64) callconv(.c) u32 { return dd.toF32(ddIn(ah, al)); }
 pub fn lila_dd_print(ah: u64, al: u64) callconv(.c) void { dd.print(ddIn(ah, al)); }
+// F6c: direct dd <-> Q32.32 leaves (exact Q32.32->dd; single-rounded
+// truncation dd->Q32.32; out-of-range dd->Q32.32 rejects with a panic).
+pub fn lila_dd_from_q32(raw: i64) callconv(.c) LilaDD { return ddOut(dd.fromQ32(raw)); }
+pub fn lila_q32_from_dd(ah: u64, al: u64) callconv(.c) i64 {
+    return dd.toQ32(ddIn(ah, al)) orelse @panic("q32_from_dd: dd value out of Q32.32 range [-2147483648, 2147483648)");
+}
 
 // F5b: Q32.32 bridge exports (raw signed i64 bits; all tiers call these).
 pub fn lila_q32_add(a: i64, b: i64) callconv(.c) i64 { return q32.rawAdd(a, b); }
@@ -2653,6 +2659,8 @@ const AOT_WASM_BRIDGE_EXPORTS = [_][]const u8{
     "lila_dd_from_f32",
     "lila_dd_to_f32",
     "lila_dd_print",
+    "lila_dd_from_q32",
+    "lila_q32_from_dd",
     "lila_q32_add",
     "lila_q32_sub",
     "lila_q32_mul",

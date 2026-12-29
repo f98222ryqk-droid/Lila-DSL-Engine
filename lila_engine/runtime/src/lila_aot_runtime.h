@@ -455,6 +455,9 @@ int64_t  lila_dd_to_i64(uint64_t ah, uint64_t al);
 LilaDD   lila_dd_from_f32(uint32_t x);
 uint32_t lila_dd_to_f32(uint64_t ah, uint64_t al);
 void     lila_dd_print(uint64_t ah, uint64_t al);
+/* F6c: direct dd <-> Q32.32 leaves. */
+LilaDD   lila_dd_from_q32(int64_t raw);
+int64_t  lila_q32_from_dd(uint64_t ah, uint64_t al);
 
 /* F5b: Q32.32 fixed-point leaves (same functions the VM calls). */
 int64_t  lila_q32_add(int64_t a, int64_t b);

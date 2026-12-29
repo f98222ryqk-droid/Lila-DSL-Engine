@@ -3213,6 +3213,18 @@ impl<'a> Gen<'a> {
                         self.instrs.push(Instr::a(OP_MATH_EXT, sub));
                         return Ok(ret);
                     }
+                    // F6c: direct dd <-> Q32.32 conversions (Lane A 0xFE24/0xFE25).
+                    "q32_to_dd" | "q32_from_dd" => {
+                        let t = self.gen_expr(&args[0], env, f, refs)?;
+                        if name == "q32_to_dd" {
+                            if t != VT::I64 { return Err(format!("internal: q32_to_dd arg type mismatch")); }
+                            self.instrs.push(Instr::new(OP_DD_FROM_Q32));
+                            return Ok(VT::DD);
+                        }
+                        if t != VT::DD { return Err(format!("internal: q32_from_dd arg type mismatch")); }
+                        self.instrs.push(Instr::new(OP_Q32_FROM_DD));
+                        return Ok(VT::I64);
+                    }
                     // F5b: Q32.32 builtins — raw i64 cells through 0xFE11 sub-ops.
                     "q32_add" | "q32_sub" | "q32_mul" | "q32_div" | "q32_sqrt"
                     | "q32_eq" | "q32_ne" | "q32_lt" | "q32_gt" | "q32_le" | "q32_ge" => {

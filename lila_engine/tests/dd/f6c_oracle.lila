@@ -1,0 +1,50 @@
+// F6c 20,000-case direct dd <-> Q32.32 oracle fixture.
+// Deterministic raw q (replicated in tests/dd/f6c_oracle.py):
+//   t = i64(i)
+//   q = (t * 6364136223846793005 + 1442695040888963407)
+//       ^ (t * 2862933555777941757)                 (signed i64 wrap)
+// Each case prints:
+//   1. q32_to_dd(q)                 exact dd decimal for q/2^32
+//   2. dd(q32_from_dd(q32_to_dd(q)))  exact integer q (round-trip)
+//   3. dd(frac_trunc(q))            exact integer q2 = q >> 1, where the dd
+//      input is q2 +/- 0.75 raw LSB (tests single-step hi+lo truncation)
+// acc folds every result so the ABI state hash depends on all cases.
+game { title: "F6CORACLE"  width: 64  height: 64  wrap: false }
+global {
+  done: fixed = 0.0
+  bad: i64
+  acc: i64
+}
+
+fn frac_trunc(q: i64) {
+    let q2 = q >> 1i64;
+    let frac = q32_to_dd(3i64) / dd(4.0d);
+    if (q2 < 0i64) {
+        return q32_from_dd(q32_to_dd(q2) - frac);
+    }
+    return q32_from_dd(q32_to_dd(q2) + frac);
+}
+
+fn init() { }
+
+fn update() {
+    if (done == 0.0) {
+        done = 1.0;
+        for (i: 0..20000) {
+            let t = i64(i);
+            let q = (t * 6364136223846793005i64 + 1442695040888963407i64) ^ (t * 2862933555777941757i64);
+            let d = q32_to_dd(q);
+            let rt = q32_from_dd(d);
+            let q2 = q >> 1i64;
+            let qt = frac_trunc(q);
+            print(d);
+            print(dd(rt));
+            print(dd(qt));
+            if (rt != q) { bad = bad + 1i64; }
+            if (qt != q2) { bad = bad + 1i64; }
+            acc = acc * 1000003i64 + rt;
+            acc = acc * 1000003i64 + qt;
+        }
+        print(dd(bad));
+    }
+}

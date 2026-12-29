@@ -1842,6 +1842,24 @@ code  = 0xFE23
 form  = ["none", "none", "none"]
 tier  = "all"
 
+# F6c — Lane A window 0xFE24..0xFE25: direct dd <-> Q32.32 conversions.
+# DD_FROM_Q32 pops one signed i64 Q32.32 raw cell (value = raw / 2^32) and
+# pushes the exact canonical dd pair (hi, lo). Q32_FROM_DD pops one dd pair
+# and pushes the signed i64 raw Q32.32 result, truncated toward zero in one
+# step from hi+lo; NaN/Inf and inputs outside [-2^31, 2^31) are rejected
+# (compile-time literal diagnostic, runtime panic; see docs/DD_FIXED_F6C.md).
+[[opcode]]
+name  = "DD_FROM_Q32"
+code  = 0xFE24
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "Q32_FROM_DD"
+code  = 0xFE25
+form  = ["none", "none", "none"]
+tier  = "all"
+
 # Slice 2 — liblila_sim deterministic simulation bridge. All extended
 # opcodes live above SHADOW_CASTERS in the 0xFE00 escape space, tier
 # "bridge" so AOT routes them through the interpreter's real VM dispatch.
