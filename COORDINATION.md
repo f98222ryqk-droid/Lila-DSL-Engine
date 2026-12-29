@@ -17,4 +17,3 @@ Claim format (one row, same fields everywhere):
 | Slice | Branch | Agent | Status | Locked Files |
 |---|---|---|---|---|
 
-| D2a | agent/D2a | Agent-A | IN_PROGRESS | lila_engine/compiler/src/front/lua.rs lila_engine/compiler/src/front/lua_lower.rs lila_engine/compiler/src/lila_ssa.rs lila_engine/compiler/src/codegen.rs lila_engine/runtime/src/lua_rt.zig lila_engine/runtime/src/vm.zig lila_engine/scripts/test_D2a_lua_strings.sh lila_engine/tests/lua/ lila_engine/docs/LUA_STRINGS.md lila_engine/WORKLOG.md lila_engine/BACKLOG.md |
