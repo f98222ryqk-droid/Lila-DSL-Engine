@@ -16,5 +16,4 @@ Claim format (one row, same fields everywhere):
 
 | Slice | Branch | Agent | Status | Locked Files |
 |---|---|---|---|---|
-| B7 | agent/B7 | Agent-B | IN_PROGRESS | lila_engine/runtime/src/skinning.zig, lila_engine/runtime/src/probe_skinning.zig, lila_engine/scripts/test_B7.sh, lila_engine/docs/SKINNING.md, lila_engine/WORKLOG.md |
 | F6b | agent/F6b | Agent-A | IN_PROGRESS | lila_engine/compiler/src/*, lila_engine/spec/render_spec.toml, lila_engine/tests/fixed/*, lila_engine/scripts/test_f6b_i64fixed.sh, lila_engine/WORKLOG.md |
