@@ -16,6 +16,7 @@ const TICKS = Number(arg("ticks", "900"));
 const ROUTE_ARG = arg("route", "ssa");
 const OUT = arg("out", "");
 const FAST_ARG = arg("fastmath", "1");
+const START_NAME = "COMPARE";
 let chromium = null;
 for (const d of [process.env.LILA_PLAYWRIGHT_DIR, ...(process.env.NODE_PATH || "").split(path.delimiter), path.join(ROOT, "build/playwright/node_modules"), "playwright"].filter(Boolean)) {
   try { ({ chromium } = require(d === "playwright" ? d : path.join(d, "playwright"))); break; } catch (_) {}
@@ -93,11 +94,38 @@ await page.waitForFunction(() => {
   return o && f && o.__JS_COMPARE__ && f.__JS_COMPARE__ && o.__JS_COMPARE__.ready === true && f.__JS_COMPARE__.ready === true;
 }, null, { timeout: 60000 });
 const masks = buildMasks(TICKS);
-const data = await page.evaluate(({ masks }) => {
+const data = await page.evaluate(({ masks, startName, route }) => {
   const of = document.getElementById("o"), ff = document.getElementById("f");
   const oc = of.contentWindow, fc = ff.contentWindow;
   const oCmp = oc.__JS_COMPARE__, fCmp = fc.__JS_COMPARE__;
   if (fCmp.fastmathTrace) fCmp.fastmathTrace(true);
+  // Put both carts in the same state as a real start: the harness must not
+  // rely on one route's build seed. SSA exposes setValue (the same
+  // host_set_value path the live page uses); the legacy cart already reads its
+  // seeded COMPARE name at init and has no compare setValue method.
+  const setStartName = (cmp, label) => {
+    if (typeof cmp.setValue === "function") {
+      const rc = cmp.setValue("nameInput", startName);
+      if (rc !== 1) throw new Error(`route ${route} ${label}: setValue(nameInput, ${startName}) failed rc=${rc}`);
+      return { method: "setValue", rc };
+    }
+    return { method: "pre-seeded", rc: null };
+  };
+  const startNameInfo = {
+    old: setStartName(oCmp, "old"),
+    fast: setStartName(fCmp, "fast"),
+  };
+  const readGameState = (cmp, label, tick) => {
+    const s = cmp.read();
+    const visibleOverlay = cmp.domClassCount ? cmp.domClassCount("overlay", "hidden") : -1;
+    const err = cmp.domClassCount ? cmp.domClassCount("err", "") : -1;
+    const inPlay = visibleOverlay === 0 && err === 0;
+    const state = { tick, frame: s.frame, framesRun: s.framesRun, stateHash: s.stateHash, visibleOverlay, err, inPlay };
+    if (!inPlay) {
+      throw new Error(`route ${route} ${label} is not in PLAY at tick ${tick}: ${JSON.stringify(state)}`);
+    }
+    return state;
+  };
   const ocv = of.contentDocument.getElementById("screen"), fcv = ff.contentDocument.getElementById("screen");
   const ogl = ocv.getContext("webgl") || ocv.getContext("webgl2");
   const fgl = fcv.getContext("webgl") || fcv.getContext("webgl2");
@@ -107,12 +135,20 @@ const data = await page.evaluate(({ masks }) => {
   let worstPixels = { tick: 0, diffPixels: 0, maxChannelDelta: 0, pct: 0, firstDiff: null, bbox: null };
   let worstDelta = { tick: 0, diffPixels: 0, maxChannelDelta: 0, pct: 0, firstDiff: null, bbox: null };
   const changedTicks = [];
+  const gameState = { tick2: null, tick900: null };
   for (let i = 0; i < masks.length; i++) {
     const t = (i + 1) * 1000 / 60;
     oCmp.step(masks[i] >>> 0, t);
     fCmp.step(masks[i] >>> 0, t);
     ogl.readPixels(0, 0, w, h, ogl.RGBA, ogl.UNSIGNED_BYTE, ob);
     fgl.readPixels(0, 0, w, h, fgl.RGBA, fgl.UNSIGNED_BYTE, fb);
+    if (i === 1) {
+      gameState.tick2 = { old: readGameState(oCmp, "old", 2), fast: readGameState(fCmp, "fast", 2) };
+    }
+    if (i === masks.length - 1) {
+      const tick = i + 1;
+      gameState.tick900 = { old: readGameState(oCmp, "old", tick), fast: readGameState(fCmp, "fast", tick) };
+    }
     let dp = 0, md = 0, sumAbs = 0, first = null, minX = 1e9, minY = 1e9, maxX = -1, maxY = -1;
     for (let p = 0; p < ob.length; p += 4) {
       const dr = Math.abs(ob[p] - fb[p]), dg = Math.abs(ob[p + 1] - fb[p + 1]), db = Math.abs(ob[p + 2] - fb[p + 2]), da = Math.abs(ob[p + 3] - fb[p + 3]);
@@ -134,12 +170,13 @@ const data = await page.evaluate(({ masks }) => {
   const os = oCmp.read(), fs = fCmp.read();
   return {
     w, h, stateHashOld: os.stateHash, stateHashFast: fs.stateHash, frame: fs.frame,
+    startName: startNameInfo, gameState,
     framesChanged, totalDiffPixels, changedTicks, worstPixels, worstDelta,
     stats: fCmp.fastmathStats ? fCmp.fastmathStats() : null,
   };
-}, { masks });
+}, { masks, startName: START_NAME, route: ROUTE_ARG });
 await ctx.close(); await browser.close(); server.close();
 const out = { route: ROUTE_ARG, ticks: TICKS, fastmath: FAST_ARG, ...data, errors };
 if (OUT) { fs.mkdirSync(path.dirname(OUT), { recursive: true }); fs.writeFileSync(OUT, JSON.stringify(out, null, 1)); }
-console.log(JSON.stringify({ route: ROUTE_ARG, ticks: TICKS, framesChanged: out.framesChanged, totalDiffPixels: out.totalDiffPixels, worstPixels: out.worstPixels, worstDelta: out.worstDelta, stateHashOld: out.stateHashOld, stateHashFast: out.stateHashFast, errors: out.errors }, null, 1));
+console.log(JSON.stringify({ route: ROUTE_ARG, ticks: TICKS, fastmath: FAST_ARG, startName: out.startName, gameState: out.gameState, framesChanged: out.framesChanged, totalDiffPixels: out.totalDiffPixels, worstPixels: out.worstPixels, worstDelta: out.worstDelta, stateHashOld: out.stateHashOld, stateHashFast: out.stateHashFast, errors: out.errors }, null, 1));
 process.exit(errors.length ? 3 : 0);

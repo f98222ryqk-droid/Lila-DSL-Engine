@@ -135,18 +135,22 @@ Notes on the actual values:
   difference against the **current** `dom_js` path on actual cart inputs,
   not against F2.
 
-## Visual result when on
+## Visual result when on — MENU-run baseline (old harness)
 
 `scripts/e10_4b_framediff.mjs` steps the default and fast pages in two
 same-origin iframes in lockstep and compares every 512x384 RGBA framebuffer
 (196,608 pixels) on every tick.
+
+These are the old harness results: the SSA cart stayed in MENU because the
+harness never set a driver name, while legacy was in PLAY because its cart
+build seeded `COMPARE`. The corrected PLAY-run table is in the next section.
 
 | route | changed frames / 900 | total pixel diffs (sum over frames) | first / last changed tick | worst frame | final tick 899 |
 |---|---:|---:|---|---|---|
 | legacy `js_cart.html` | **0** | 0 | none | none | pixel-identical |
 | SSA `js_cart_ssa.html` | **202** | 1,970 | 340 / 852 | tick 521 | pixel-identical |
 
-Plain statement:
+Plain statement (MENU-run baseline):
 
 - On the legacy route (`js_cart.html`), the fast path changed **0 of 900**
   frames.
@@ -154,7 +158,7 @@ Plain statement:
   frames. The worst frame changed **0.37384% of pixels** (735 of 196,608) and
   the largest channel change was **30/255**; the largest channel change on any
   SSA frame was **58/255** at tick 549 (3 pixels).
-- Per-kernel isolation on SSA (900 ticks):
+- Per-kernel isolation on SSA in the MENU run (900 ticks):
 
 | fast kernel | frames changed / 900 | total pixel diffs | worst frame by pixels | max channel delta on that frame | worst channel delta anywhere |
 |---|---:|---:|---|---:|---|
@@ -191,25 +195,100 @@ Plain statement:
   old `cos(1.57079637)` is implied `-4.37112e-8` vs fast `-4.3711388e-8`
   (about 47 ULP at a near-zero value). That changes the wheel `uModel`
   elements 0/2/5 but, by the override test, contributes 0 pixels at tick 521.
-- Why legacy changed 0/900: the two routes are not in the same game state
-  under this script. At tick 2 and tick 521 the legacy route is already in
-  PLAY (`uPlayerPos` x `-0.8927`, fov about 69 deg, 292 draws, particles),
-  while the SSA route is still in MENU (fov 52, menu camera orbit and player
-  car turntable, 162 draws). In legacy PLAY the differing `sin` calls feed
-  coin bob (`* .15`) and traffic lean (`* .03`); the ULP changes round away
-  before the matrices (tick 521: 18 calls, 9 `sin` bit-diffs, but all 936
-  GL records and 0 pixels identical). The exact reason the SSA cart stays in
-  MENU while the legacy cart starts PLAY under the same Enter bit is not yet
-  proven; they are different cart builds. So legacy 0/900 must not be read as
-  like-for-like pixel parity with SSA.
-- Ship judgment: legitimate but not pixel-identical. I would not ship it as
-  a default/replacement path; keep it opt-in only, or get Sanad's explicit
-  acceptance of the worst case (0.37384% pixels on one frame, one 30/255
-  edge pixel in that frame, and 58/255 on 3 pixels at tick 549).
+- Why legacy changed 0/900 in the MENU run: the two routes were not in the
+  same game state under this script. At tick 2 and tick 521 the legacy route
+  was already in PLAY (`uPlayerPos` x `-0.8927`, fov about 69 deg, 292 draws,
+  particles), while the SSA route was still in MENU (fov 52, menu camera orbit
+  and player car turntable, 162 draws). In legacy PLAY the differing `sin`
+  calls feed coin bob (`* .15`) and traffic lean (`* .03`); the ULP changes
+  round away before the matrices (tick 521: 18 calls, 9 `sin` bit-diffs, but
+  all 936 GL records and 0 pixels identical). The reason the SSA cart stayed
+  in MENU while the legacy cart started PLAY is now proven to be the harness
+  seed-name difference (see Route state finding and the PLAY run below). The
+  MENU-run legacy 0/900 is not a like-for-like pixel-parity result with SSA.
+- MENU-run ship judgment (superseded by the PLAY run below): legitimate but
+  not pixel-identical. I would not ship it as a default/replacement path;
+  keep it opt-in only, or get Sanad's explicit acceptance of the MENU-run
+  worst case (0.37384% pixels on one frame, one 30/255 edge pixel in that
+  frame, and 58/255 on 3 pixels at tick 549).
 
-## Route state finding (not a like-for-like parity result)
+## Visual result when on — PLAY run (E10.4c)
 
-What I proved:
+E10.4c changes only the compare harness (`scripts/e10_4b_framediff.mjs`):
+before the first stepped frame it sets the SSA `nameInput` to `COMPARE`
+through the page's `setValue` host path (the same value path real typing uses).
+The legacy cart already reads its seeded `COMPARE` name at init. The harness
+now asserts both old and fast iframes are in PLAY at tick 2 and tick 900
+(`visibleOverlay=0` and `err=0`) and prints the state hashes. No cart, Wasm,
+pin, gate or product code changed; the SSA cart keeps its empty default name.
+
+All rows in this run assert `inPlay=true` with `visibleOverlay=0` and `err=0`
+for both old and fast at tick 2 and tick 900.
+
+| route | fastmath | tick 2 old / fast state hash | tick 900 old / fast state hash |
+|---|---|---|---|
+| legacy `js_cart.html` | default | `8CD4DE28F6769681` / `8CD4DE28F6769681` | `B9BA31F19856C33D` / `B9BA31F19856C33D` |
+| legacy `js_cart.html` | `sin` | `8CD4DE28F6769681` / `15E1B25ADC32530A` | `B9BA31F19856C33D` / `90C445550C7F23E0` |
+| legacy `js_cart.html` | `cos` | `8CD4DE28F6769681` / `E52ADDB408372107` | `B9BA31F19856C33D` / `C90A77FFA71659A2` |
+| legacy `js_cart.html` | all six (`1`) | `8CD4DE28F6769681` / `F80272C8EE95D4C6` | `B9BA31F19856C33D` / `CF613E01109F9D60` |
+| SSA `js_cart_ssa.html` | default | `0DE452D8D5622687` / `0DE452D8D5622687` | `572BC6BB6062091F` / `572BC6BB6062091F` |
+| SSA `js_cart_ssa.html` | `sin` | `0DE452D8D5622687` / `B87FD9ED84046E4C` | `572BC6BB6062091F` / `C2144F2AA49FBDCA` |
+| SSA `js_cart_ssa.html` | `cos` | `0DE452D8D5622687` / `95077EFE6C4AB2C9` | `572BC6BB6062091F` / `EF632F76978F4376` |
+| SSA `js_cart_ssa.html` | all six (`1`) | `0DE452D8D5622687` / `43674BD24BF46565` | `572BC6BB6062091F` / `CF057AACB59A06FE` |
+
+| route | fastmath | changed frames / 900 | total pixel diffs | worst frame by pixels | max channel delta on that frame | worst channel delta anywhere |
+|---|---|---:|---:|---|---:|---|
+| legacy `js_cart.html` | default | **0** | 0 | none | 0 | 0 |
+| legacy `js_cart.html` | `sin` only | **0** | 0 | none | 0 | 0 |
+| legacy `js_cart.html` | `cos` only | **0** | 0 | none | 0 | 0 |
+| legacy `js_cart.html` | all six (`?fastmath=1`) | **0** | 0 | none | 0 | 0 |
+| SSA `js_cart_ssa.html` | default | **0** | 0 | none | 0 | 0 |
+| SSA `js_cart_ssa.html` | `sin` only | **1** | 1 | tick 197: 1 px, 0.000509% | 1/255 | tick 197: 1 px, 1/255 |
+| SSA `js_cart_ssa.html` | `cos` only | **1** | 1 | tick 41: 1 px, 0.000509% | 1/255 | tick 41: 1 px, 1/255 |
+| SSA `js_cart_ssa.html` | all six (`?fastmath=1`) | **110** | 234 | tick 278: 31 px, 0.015767% | 43/255 | tick 285: 3 px, 50/255 |
+
+Plain statement (PLAY run):
+
+- Legacy is pixel-identical in every mode: **0 of 900** frames changed in the
+  default, `sin`, `cos` and all-six runs.
+- SSA `sin` changes one pixel on one frame: tick 197, `(219,71)`, channel
+  delta 1/255. SSA `cos` changes one pixel on one frame: tick 41, `(280,59)`,
+  channel delta 1/255.
+- SSA all six changes **110 of 900** frames and 234 pixels in total. The worst
+  frame is tick 278 with **31 of 196,608 pixels = 0.015767%**, max channel
+  delta **43/255** (`(62,42)` old `[158,160,163,255]` vs fast
+  `[200,201,199,255]`). The worst channel delta anywhere is **50/255** at
+  tick 285 on 3 pixels (`(491,221)` old `[42,115,58,255]` vs fast
+  `[56,138,70,255]`).
+- Default-math confirmation: legacy old/fast state hash at tick 900 is
+  `B9BA31F19856C33D`, identical to the old MENU-run default hash. SSA old/fast
+  state hash is `572BC6BB6062091F`, changed from the old MENU-run default
+  hash `2DF575A1895B7B1D` because SSA is now in PLAY. This is a game-state
+  change, not a default-math change: old and fast-off match exactly with 0
+  changed frames and 0 pixel diffs in PLAY, and no product code, cart, Wasm
+  or pin changed. No default-path red flag.
+- Ship judgment (now based on this PLAY run, not the MENU run): still
+  legitimate but not pixel-identical. Legacy is 0/900; SSA all-six worst is
+  0.015767% pixels on one frame, 43/255 on that frame, and 50/255 on 3 pixels
+  at tick 285. Keep fast math opt-in only, not the default; a default or
+  replacement path would need Sanad's explicit acceptance of these PLAY-run
+  numbers.
+
+## Route state finding (resolved in E10.4c: harness artifact)
+
+The old MENU-run difference was a harness artifact, not an SSA input bug. The
+legacy build passes `--seed-name COMPARE` to `scripts/js_front.mjs`
+(`scripts/build_transpiled_turbo.sh`), which seeds virtual localStorage
+`tr_name`; the SSA build does not pass it. Under the old harness the Enter-only
+script started legacy PLAY with name `COMPARE`, while SSA started with an empty
+name, failed the `tryStart()` name check and stayed in MENU. The SSA Enter path
+works: real Enter with an empty name shows the error; real typing plus Enter
+starts PLAY. E10.4c sets `nameInput` to `COMPARE` through the compare page's
+`setValue` in `scripts/e10_4b_framediff.mjs`; both routes assert PLAY at ticks
+2 and 900. The MENU-run numbers remain only as the earlier baseline; the
+current visual result and ship judgment use the PLAY run above.
+
+What the old MENU run proved:
 - Under the same 900-tick input word, including Enter = bit 8 at tick 0,
   the legacy page (`js_cart.html`) is already in PLAY at ticks 2 and 521
   (`uPlayerPos` x `-0.8927`, fov about 69 deg, 292 draws, particles), while
@@ -223,11 +302,12 @@ What I proved:
 - Therefore legacy `0/900` is not a like-for-like pixel-parity result with
   SSA.
 
-What I did not prove:
-- Why the SSA cart stays in MENU while the legacy cart enters PLAY under
-  the same Enter bit. They are different cart builds. I did not test other
-  input scripts, driver-name states, or whether a later Enter on SSA starts
-  the game.
+What the old MENU run did not prove (now resolved in E10.4c):
+- Why the SSA cart stayed in MENU while the legacy cart entered PLAY under
+  the same Enter bit. The cause is the missing name seed in the SSA cart build
+  and the old harness's Enter-only script (see above).
+- Other driver-name states or whether a later Enter on SSA starts the game.
+  E10.4c tested a real name: with a name present, the first Enter starts PLAY.
 
 Details for SSA:
 
