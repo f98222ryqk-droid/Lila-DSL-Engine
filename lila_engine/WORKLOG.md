@@ -4765,3 +4765,55 @@ Heavy gate note: the first `test_turbo_rush_full.sh` run was interrupted by a Cl
   rc=1; `test_e10_2c.sh` 7/0 + sabotage rc=1; `test_e10_3a.sh` 4/0 + all
   three sabotage legs caught rc=1; `test_vdg_gate.sh` unchanged PASS=21
   FAIL=1 (known stale Turbo Rush report pin only).
+
+## Slice E10.3b — range-narrowed storage for Q32.32 values (2026-12-30)
+
+- New standalone compiler planner `compiler/src/opt/q32_storage.rs`, exposed
+  as `opt::q32_storage` only; not called by `lib.rs`, codegen, AOT, VM or the
+  default pipeline. `q32_fast` remains out of IR lowering and default build.
+  No generated file, opcode, rule, wire format, golden hash or gate assertion
+  changed; default carts and goldens are untouched.
+- Planner computes inclusive raw i64 ranges for Q32.32 SSA registers and
+  Q32.32 global/field storage slots, then picks the narrowest standard
+  signed/unsigned integer width among 8/16/32/64 bits. Nonnegative ranges use
+  unsigned when same/narrower; negative ranges use signed. Store/load
+  roundtrip `pack` truncates then zero-extends or sign-extends; a value never
+  fits a narrower width unless both endpoints fit.
+- Soundness widened conservatively: add/sub in i128 -> full on overflow;
+  mul/div matching Q32.32 RNE saturating reference, exact on point ranges and
+  corner-based with one raw unit margin otherwise; divisor intersection with
+  zero -> full; unknown ops, casts to Q32.32, call-like Q32.32 results ->
+  full; any Call/Builtin/Native/DrawQ in a module widens every Q32.32 storage
+  slot to full (no interprocedural summary); unresolved storage feedback
+  fixes at 128 iterations then widens full with `converged=false`; params
+  start full; storage slots default raw zero unless `plan_module_with_initial`
+  supplies an explicit initial range.
+- New probe `compiler/examples/e10_3b_probe.rs` (built release by gate) and
+  gate `scripts/test_e10_3b.sh`. Clean gate PASS=5 FAIL=0: fixed 4 cases /
+  65 checks 0 mismatches; random seed 0xe103b5eed0001: 65,536 ranges +
+  65,536 interval-op cases + 256 modules x 64 slots = 16,384 planned slots =
+  147,456 checks 0 mismatches; exhaustive all 65,536 signed-16 values, all
+  65,536 unsigned-16 values, 32,896 signed-8 intervals, 32,896 unsigned-8
+  intervals = 196,864 checks 0 mismatches; total 344,385 checks, 0 mismatches;
+  default path grep finds no q32_storage/q32_fast reference.
+- Size/speed effect, honest: synthetic 64-slot plan 512 B -> 64 B (448 B
+  saved) is plan-level only. Planner wall-clock (512 slots / 1024 insts, 21
+  release runs, shared noisy VM): clean gate median 274,450 ns (min 265,282,
+  max 4,352,759); earlier clean probe medians 190,160-274,450 ns. Real shipped
+  effect is **no gain**: 0 bytes `.libyte` delta, 0 runtime change, zero
+  golden drift, because the pass is not wired into codegen/runtime. No
+  runtime speedup claim.
+- Sabotage: `bad-width` (narrow every planned width one standard step) caught
+  with 202,988 mismatches rc=1; `bad-pack` (zero-extend signed narrow stores)
+  caught with 88,411 mismatches rc=1. Gate `--sabotage` prints both, exits 1.
+- Decisions/failures: picked standard 8/16/32/64 widths over arbitrary bits;
+  conservative full widening on any call-like op and unresolved feedback.
+  One first probe expectation forgot the zero initial range join
+  (`[-129, 0]` not `[-129, -100]`); test expectation fixed, planner was
+  correct. No approach hit three failures.
+- Docs `docs/Q32_STORAGE_E10_3B.md`. Battery on `agent/E10.3b`: cargo test
+  --release 474 lib + 195 bin pass (2 ignored); state 90/90 + 9/9; fp PASS;
+  render ALL GREEN 26/26 (build/render_gate restored); freeze 124 zero drift;
+  export checks PASS=34 FAIL=0; test_e10_3b PASS=5 FAIL=0 + sabotage rc=1;
+  test_vdg_gate unchanged PASS=21 FAIL=1 (known stale Turbo Rush pin only).
+  Not merged; awaiting accept.
