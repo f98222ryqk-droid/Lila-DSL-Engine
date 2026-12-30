@@ -241,3 +241,78 @@ pub fn atan2(y: f32, x: f32) f32 {
     if (ysign) a = -a;
     return @bitCast(canonBits(@bitCast(a)));
 }
+
+// ===========================================================================
+// BASIC GROUP: sqrt, rsqrt, floor, ceil, round
+// ===========================================================================
+
+/// sqrt(x), pure f32 hardware instruction with canonical NaN.
+/// Exact (0 ULP): IEEE-754 requires correctly rounded square root.
+pub fn sqrt(x: f32) f32 {
+    const b: u32 = @bitCast(x);
+    if (isNanBits(b)) return @bitCast(NAN_BITS);
+    if ((b & 0x8000_0000) != 0) {
+        if (absBits(b) == 0) return x; // sqrt(-0) = -0
+        return @bitCast(NAN_BITS); // negative finite / -inf -> NaN
+    }
+    if (absBits(b) == INF_BITS) return x; // +inf
+    return @bitCast(canonBits(@bitCast(@sqrt(x))));
+}
+
+/// Reciprocal square root, pure f32: exponent-halving estimate plus three
+/// Newton-Raphson FMA steps. Subnormal inputs are scaled by 2^24 first so
+/// every input step stays normal; the result is scaled back by 2^12.
+/// IEEE special values: rsqrt(+0)=+inf, rsqrt(-0)=-inf, negative -> NaN,
+/// +inf -> +0.
+pub fn rsqrt(x: f32) f32 {
+    const b: u32 = @bitCast(x);
+    const ab = absBits(b);
+    if (isNanBits(b)) return @bitCast(NAN_BITS);
+    if ((b & 0x8000_0000) != 0) {
+        if (ab == 0) return @bitCast(@as(u32, 0xFF80_0000)); // -inf for -0
+        return @bitCast(NAN_BITS);
+    }
+    if (ab == INF_BITS) return @bitCast(@as(u32, 0)); // +0
+    if (ab == 0) return @bitCast(INF_BITS);
+
+    var xv = x;
+    var scale: f32 = 1.0;
+    if ((b >> 23) & 0xFF == 0) {
+        xv = x * 16777216.0; // 2^24: exact power-of-two scale
+        scale = 4096.0; // 2^12
+    }
+    var y: f32 = @bitCast(@as(u32, 0x5F3759DF) -% (@as(u32, @bitCast(xv)) >> 1));
+    const hx = 0.5 * xv;
+    y = y * fma(-hx, y * y, 1.5);
+    y = y * fma(-hx, y * y, 1.5);
+    y = y * fma(-hx, y * y, 1.5);
+    return @bitCast(canonBits(@bitCast(y * scale)));
+}
+
+fn roundKernel(x: f32, comptime which: enum { floor, ceil, round }) f32 {
+    const b: u32 = @bitCast(x);
+    if (isNanBits(b)) return @bitCast(NAN_BITS);
+    if (absBits(b) == INF_BITS) return x;
+    const r = switch (which) {
+        .floor => @floor(x),
+        .ceil => @ceil(x),
+        .round => @round(x),
+    };
+    return @bitCast(canonBits(@bitCast(r)));
+}
+
+/// floor(x), pure f32 hardware instruction. Exact (0 ULP).
+pub fn floor(x: f32) f32 {
+    return roundKernel(x, .floor);
+}
+
+/// ceil(x), pure f32 hardware instruction. Exact (0 ULP).
+pub fn ceil(x: f32) f32 {
+    return roundKernel(x, .ceil);
+}
+
+/// round(x) nearest integer, ties away from zero (same as Zig @round and
+/// ffast.fround). Exact (0 ULP).
+pub fn round(x: f32) f32 {
+    return roundKernel(x, .round);
+}
