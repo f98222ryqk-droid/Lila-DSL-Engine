@@ -453,7 +453,7 @@ const BUILTINS: &[&str] = &[
     "sin", "cos", "abs", "min", "max", "floor", "ceil", "round", "sqrt",
     "fsqrt", "fabs", "fmin", "fmax", "lerp", "clamp", "atan2", "hypot",
     "rad", "ang", "key", "rand", "anim", "count", "plen", "pfull",
-    "f32", "f64", "fsin", "fcos", "f64_add", "f64_sub", "f64_mul", "f64_div",
+    "f32", "f64", "fsin", "fcos", "f32_sin", "f32_cos", "f64_add", "f64_sub", "f64_mul", "f64_div",
     "fixed", "int", "sector_f32", "fma",
     "sim_seed", "sim_random", "sim_rng_u32", "sim_dt", "sim_elapsed",
     "sim_now_ms", "sim_sin", "sim_cos", "sim_atan2", "sim_exp", "sim_pow",
@@ -2338,6 +2338,7 @@ fn builtin_ret_ty(name: &str, args: &[SsaTy]) -> Result<SsaTy, String> {
     Ok(match name {
         "f32" | "sector_f32" => SsaTy::F32,
         "f64" | "fsin" | "fcos" | "f64_add" | "f64_sub" | "f64_mul" | "f64_div" => SsaTy::F64,
+        "f32_sin" | "f32_cos" => SsaTy::F32,
         "fixed" => SsaTy::Q32_32,
         "int" => SsaTy::I32,
         "key" | "pfull" => SsaTy::Bool,
@@ -2360,7 +2361,7 @@ const BUILTIN_NAMES: &[&str] = &[
     "sin", "cos", "abs", "min", "max", "floor", "ceil", "round", "sqrt",
     "fsqrt", "fabs", "fmin", "fmax", "lerp", "clamp", "atan2", "hypot",
     "rad", "ang", "key", "rand", "anim", "count", "plen", "pfull",
-    "f32", "f64", "fsin", "fcos", "f64_add", "f64_sub", "f64_mul", "f64_div",
+    "f32", "f64", "fsin", "fcos", "f32_sin", "f32_cos", "f64_add", "f64_sub", "f64_mul", "f64_div",
     "fixed", "int", "sector_f32", "fma",
     "sim_seed", "sim_random", "sim_rng_u32", "sim_dt", "sim_elapsed",
     "sim_now_ms", "sim_sin", "sim_cos", "sim_atan2", "sim_exp", "sim_pow",
@@ -2711,7 +2712,8 @@ pub fn lower_program(prog: &ast::Program, _atom_names: &[String]) -> Result<Modu
                 if locals.len() == before { break; }
             }
             let mut rts = Vec::new();
-            collect_return_tys(&sym, &f.body, &locals, &mut rts)?;
+            collect_return_tys(&sym, &f.body, &locals, &mut rts)
+                .map_err(|e| format!("{} (return type of fn '{}')", e, f.name))?;
             for rt in rts {
                 let cur = sym.fns[fi].ret;
                 if cur == SsaTy::Void {
@@ -2745,7 +2747,8 @@ pub fn lower_program(prog: &ast::Program, _atom_names: &[String]) -> Result<Modu
         for (pi, (pn, ty, en)) in sig.params.iter().enumerate() {
             env.vars.insert(pn.clone(), Var { reg: pi as u32, ty: *ty, entity: *en });
         }
-        let falls = lo.stmts(&mut builder, &mut env, &f.body)?;
+        let falls = lo.stmts(&mut builder, &mut env, &f.body)
+            .map_err(|e| format!("{} (in fn '{}')", e, f.name))?;
         if falls {
             if sig.ret == SsaTy::Void {
                 builder.term(Term::Ret(None))?;

@@ -697,9 +697,12 @@ fn is_fp_root_inst(inst: &Inst) -> Option<FpKind> {
         InstKind::F32Bin { .. } | InstKind::F32Fma { .. } => Some(FpKind::F32),
         InstKind::IntBin { .. } if inst.ty == SsaTy::Q32_32 => Some(FpKind::Q32_32),
         InstKind::Builtin { name, .. } => match name.as_str() {
-            "f64_add" | "f64_sub" | "f64_mul" | "f64_div" | "fsin" | "fcos" | "fabs" | "fsqrt" => {
-                Some(FpKind::F64)
-            }
+            "f64_add" | "f64_sub" | "f64_mul" | "f64_div" => Some(FpKind::F64),
+            "fsin" | "fcos" | "fabs" | "fsqrt" => Some(match inst.ty {
+                SsaTy::F64 => FpKind::F64,
+                SsaTy::Q32_32 => FpKind::Q32_32,
+                _ => FpKind::F32,
+            }),
             "f32" | "f64" | "fixed" => {
                 if inst.ty == SsaTy::Q32_32 { Some(FpKind::Q32_32) }
                 else if inst.ty == SsaTy::F64 { Some(FpKind::F64) }
@@ -962,6 +965,55 @@ impl TierReport {
             100.0 * (self.effect_order_matched as f64) / (self.effect_pairs_total as f64)
         }
     }
+}
+
+#[derive(Clone, Debug)]
+pub struct FunctionReport {
+    pub name: String,
+    pub present_left: bool,
+    pub present_right: bool,
+    pub report: TierReport,
+}
+
+/// Compare each function independently so a mismatch cannot be hidden in the
+/// module totals. Functions present on only one side are reported as such.
+pub fn compare_per_function(left: &VdgModule, right: &VdgModule) -> Vec<FunctionReport> {
+    let lmap: BTreeMap<&str, &VdgFunction> = left.functions.iter().map(|f| (f.name.as_str(), f)).collect();
+    let rmap: BTreeMap<&str, &VdgFunction> = right.functions.iter().map(|f| (f.name.as_str(), f)).collect();
+    let names: BTreeSet<&str> = lmap.keys().chain(rmap.keys()).copied().collect();
+    let mut rows = Vec::new();
+    for name in names {
+        let lf = lmap.get(name).copied();
+        let rf = rmap.get(name).copied();
+        let mut lsub = VdgModule { frontend: left.frontend, coverage: ModuleCoverage::default(), functions: Vec::new() };
+        if let Some(f) = lf { lsub.functions.push(f.clone()); }
+        let mut rsub = VdgModule { frontend: right.frontend, coverage: ModuleCoverage::default(), functions: Vec::new() };
+        if let Some(f) = rf { rsub.functions.push(f.clone()); }
+        let report = compare(&lsub, &rsub);
+        rows.push(FunctionReport {
+            name: name.to_string(),
+            present_left: lf.is_some(),
+            present_right: rf.is_some(),
+            report,
+        });
+    }
+    rows
+}
+
+pub fn render_per_function_text(rows: &[FunctionReport]) -> String {
+    let mut s = String::new();
+    let _ = writeln!(s, "VDG PER-FUNCTION COMPARE functions={}", rows.len());
+    for r in rows {
+        let t = &r.report;
+        let _ = writeln!(s,
+            "  fn {} left={} right={} tier1={}/{}(proved bounded={} refuted={} inconclusive={}) tier2={}/{}(isomorphic divergent={} unmatched={}) tier3={}/{}(matched divergent_fns={}) mismatches={} unproved={}",
+            r.name, r.present_left as u8, r.present_right as u8,
+            t.int_pairs_proved, t.int_pairs_total, t.int_pairs_bounded, t.int_pairs_refuted, t.int_pairs_inconclusive,
+            t.fp_isomorphic, t.fp_pairs_total, t.fp_divergent, t.fp_unmatched_left + t.fp_unmatched_right,
+            t.effect_order_matched, t.effect_pairs_total, t.effect_functions_divergent,
+            t.mismatches(), t.unproved());
+    }
+    s
 }
 
 pub fn compare(left: &VdgModule, right: &VdgModule) -> TierReport {
@@ -1310,7 +1362,7 @@ pub fn render_pair_text(left: &VdgModule, right: &VdgModule, r: &TierReport) -> 
     s
 }
 
-pub fn render_json(left: &VdgModule, right: Option<&VdgModule>, rep: Option<&TierReport>) -> String {
+pub fn render_json(left: &VdgModule, right: Option<&VdgModule>, rep: Option<&TierReport>, per_function: Option<&[FunctionReport]>) -> String {
     let mut s = String::from("{\n");
     let _ = write!(s, "  \"version\": 1,\n");
     let _ = write!(s, "  \"left\": {},\n", module_json(left));
@@ -1341,6 +1393,21 @@ pub fn render_json(left: &VdgModule, right: Option<&VdgModule>, rep: Option<&Tie
         let _ = writeln!(s, "  }}");
     } else {
         let _ = writeln!(s, "  \"pair\": null");
+    }
+    if let Some(rows) = per_function {
+        let _ = writeln!(s, "  ,\"per_function\": [");
+        for (i, fr) in rows.iter().enumerate() {
+            let t = &fr.report;
+            let comma = if i + 1 == rows.len() { "" } else { "," };
+            let _ = writeln!(s,
+                "    {{\"fn\": {}, \"left\": {}, \"right\": {}, \"tier1\": {{\"pairs_total\": {}, \"proved\": {}, \"bounded\": {}, \"refuted\": {}, \"inconclusive\": {}, \"unmatched_left\": {}, \"unmatched_right\": {}}}, \"tier2\": {{\"pairs_total\": {}, \"isomorphic\": {}, \"divergent\": {}, \"unmatched_left\": {}, \"unmatched_right\": {}}}, \"tier3\": {{\"pairs_total\": {}, \"order_matched\": {}, \"functions_divergent\": {}, \"store_order_mismatch\": {}, \"rng_order_mismatch\": {}, \"ui_order_mismatch\": {}}}, \"mismatches\": {}, \"unproved\": {}, \"mappings\": {}}}{}",
+                jstr(&fr.name), fr.present_left, fr.present_right,
+                t.int_pairs_total, t.int_pairs_proved, t.int_pairs_bounded, t.int_pairs_refuted, t.int_pairs_inconclusive, t.int_unmatched_left, t.int_unmatched_right,
+                t.fp_pairs_total, t.fp_isomorphic, t.fp_divergent, t.fp_unmatched_left, t.fp_unmatched_right,
+                t.effect_pairs_total, t.effect_order_matched, t.effect_functions_divergent, t.store_order_mismatch, t.rng_order_mismatch, t.ui_order_mismatch,
+                t.mismatches(), t.unproved(), t.mappings.len(), comma);
+        }
+        let _ = writeln!(s, "  ]");
     }
     s.push_str("}\n");
     s

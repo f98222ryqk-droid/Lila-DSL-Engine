@@ -414,7 +414,23 @@ fn load_vdg_module(path: &str, fe_override: Option<&str>) -> Result<(lila_ssa::M
             lila_ssa::decode_json(text).map_err(|d| d.render())?
         }
     } else {
-        let source = front::load_source(std::path::Path::new(path))?;
+        let source = if path.ends_with(".html") || path.ends_with(".htm") {
+            let html = std::fs::read_to_string(path)
+                .map_err(|e| format!("cannot read '{}': {}", path, e))?;
+            let (lila, _rep) = front::js_parse::lower_html_to_lila(path, &html)?;
+            let lines = lila.lines().count() + 1;
+            include::Source {
+                text: lila,
+                files: vec![include::FileSrc { path: path.to_string(), text: html }],
+                line_map: vec![(0, 1); lines],
+                input_actions: None,
+                baked: Vec::new(),
+                prebuilt_ssa: None,
+                lua_imports: Vec::new(),
+            }
+        } else {
+            front::load_source(std::path::Path::new(path))?
+        };
         // A8: VDG source inputs are model-facing too; run the same full build
         // preflight so duplicate fns, f64 defaults and draw-purity violations
         // cannot be reported as valid VDG modules. Prebuilt .ssa/.json above
@@ -956,6 +972,7 @@ fn main() {
             let fe_right = match get("--frontend-right") { Ok(v) => v, Err(e) => { eprintln!("error: {}", e); std::process::exit(2); } };
             let json_path = match get("--json") { Ok(v) => v, Err(e) => { eprintln!("error: {}", e); std::process::exit(2); } };
             let strict = args.iter().any(|a| a == "--strict");
+            let per_function = args.iter().any(|a| a == "--per-function");
             let (lm, lfe) = match load_vdg_module(&left_path, fe_left.as_deref()) {
                 Ok(v) => v,
                 Err(e) => { eprintln!("error: {}", e); std::process::exit(1); }
@@ -992,9 +1009,19 @@ fn main() {
                 pair_rep = Some(rep);
                 right_vdg = Some(right);
             }
+            let per_rows = if per_function {
+                match right_vdg.as_ref() {
+                    Some(rv) => {
+                        let rows = opt::vdg::compare_per_function(&left_vdg, rv);
+                        out.push_str(&opt::vdg::render_per_function_text(&rows));
+                        Some(rows)
+                    }
+                    None => None,
+                }
+            } else { None };
             print!("{}", out);
             if let Some(jp) = json_path {
-                let js = opt::vdg::render_json(&left_vdg, right_vdg.as_ref(), pair_rep.as_ref());
+                let js = opt::vdg::render_json(&left_vdg, right_vdg.as_ref(), pair_rep.as_ref(), per_rows.as_deref());
                 if let Err(e) = std::fs::write(&jp, js) {
                     eprintln!("error: cannot write '{}': {}", jp, e);
                     std::process::exit(1);
@@ -2409,6 +2436,98 @@ fn main() {
             }
         }
         // Slice A12.1: JavaScript parse front end (Acorn-equivalent coverage).
+        "js-lower" => {
+            // Slice A12.2: lower the whole JS script/page to LILA text and
+            // push it through parse -> lower_program -> verify -> gen_ssa.
+            let get = |name: &str| -> Result<Option<String>, String> { flag_value(&args, name) };
+            let in_path = match args.get(2).filter(|a| !a.starts_with('-')) {
+                Some(p) => p.clone(),
+                None => { eprintln!("usage: lilac js-lower <script.js|page.html> [--out FILE.lila] [--json FILE] [--no-build]"); std::process::exit(2); }
+            };
+            let out_path = match get("--out") { Ok(v) => v, Err(e) => { eprintln!("error: {}", e); std::process::exit(2); } };
+            let json_path = match get("--json") { Ok(v) => v, Err(e) => { eprintln!("error: {}", e); std::process::exit(2); } };
+            let no_build = args.iter().any(|a| a == "--no-build");
+            let input = match std::fs::read_to_string(&in_path) {
+                Ok(t) => t,
+                Err(e) => { eprintln!("error: cannot read '{}': {}", in_path, e); std::process::exit(1); }
+            };
+            let lowered = if in_path.ends_with(".html") || in_path.ends_with(".htm") {
+                front::js_parse::lower_html_to_lila(&in_path, &input)
+            } else {
+                front::js_parse::lower_script_to_lila(&in_path, &input)
+            };
+            let (lila, mut rep) = match lowered {
+                Ok(v) => v,
+                Err(e) => { eprintln!("error: {}", e); std::process::exit(1); }
+            };
+            if let Some(op) = &out_path {
+                if let Err(e) = std::fs::write(op, &lila) {
+                    eprintln!("error: cannot write '{}': {}", op, e);
+                    std::process::exit(1);
+                }
+            }
+            let lines = lila.lines().count() + 1;
+            let source = include::Source {
+                text: lila.clone(),
+                files: vec![include::FileSrc { path: in_path.clone(), text: input.clone() }],
+                line_map: vec![(0, 1); lines],
+                input_actions: None,
+                baked: Vec::new(),
+                prebuilt_ssa: None,
+                lua_imports: Vec::new(),
+            };
+            let (prog, atoms) = match front::lower::parse_lowered(&source) {
+                Ok(v) => v,
+                Err(e) => { eprintln!("error: parse lowered LILA: {}", e); std::process::exit(1); }
+            };
+            let module = match lilac::lila_ssa::lower_program(&prog, &atoms) {
+                Ok(m) => m,
+                Err(e) => { eprintln!("error: lower_program: {}", e); std::process::exit(1); }
+            };
+            if let Err(e) = lilac::lila_ssa::verify(&module) {
+                for d in e { eprintln!("error: verify: {}", d.render()); }
+                std::process::exit(1);
+            }
+            rep.ssa_functions = module.functions.len();
+            rep.ssa_blocks = module.functions.iter().map(|f| f.blocks.len()).sum();
+            rep.ssa_insts = module.functions.iter().flat_map(|f| f.blocks.iter()).map(|b| b.insts.len()).sum();
+            let mut f64_ops = 0usize;
+            for f in &module.functions {
+                for b in &f.blocks {
+                    for inst in &b.insts {
+                        if inst.ty == lilac::lila_ssa::SsaTy::F64 { f64_ops += 1; }
+                    }
+                }
+            }
+            rep.ssa_f64_ops = f64_ops;
+            if !no_build {
+                match lilac::compile_source(&source, None, None, None, None) {
+                    Ok((bytes, _)) => { let _ = bytes; }
+                    Err(e) => { eprintln!("error: build through gen_ssa: {}", e); std::process::exit(1); }
+                }
+            }
+            println!("js-lower: {}: OK", rep.path);
+            println!("top-functions: {}", rep.top_functions);
+            println!("top-statements: {}", rep.top_statements);
+            println!("js-functions-total: {}", rep.js_functions);
+            println!("js-statements-total: {}", rep.js_statements);
+            println!("skipped: {}", rep.skipped);
+            println!("lila-lines: {}", rep.lila_lines);
+            println!("ssa-functions: {}", rep.ssa_functions);
+            println!("ssa-blocks: {}", rep.ssa_blocks);
+            println!("ssa-insts: {}", rep.ssa_insts);
+            println!("ssa-f64-ops: {}", rep.ssa_f64_ops);
+            println!("ssa-verify: OK");
+            println!("gen-ssa: OK");
+            if let Some(jp) = json_path {
+                let js = format!("{{\n  \"path\": \"{}\",\n  \"top_functions\": {},\n  \"top_statements\": {},\n  \"js_functions\": {},\n  \"js_statements\": {},\n  \"skipped\": {},\n  \"lila_lines\": {},\n  \"ssa_functions\": {},\n  \"ssa_blocks\": {},\n  \"ssa_insts\": {},\n  \"ssa_f64_ops\": {},\n  \"verify\": \"ok\",\n  \"gen_ssa\": \"ok\"\n}}\n", json_escape(&rep.path), rep.top_functions, rep.top_statements, rep.js_functions, rep.js_statements, rep.skipped, rep.lila_lines, rep.ssa_functions, rep.ssa_blocks, rep.ssa_insts, rep.ssa_f64_ops);
+                if let Err(e) = std::fs::write(&jp, js) {
+                    eprintln!("error: cannot write '{}': {}", jp, e);
+                    std::process::exit(1);
+                }
+            }
+            std::process::exit(0);
+        }
         "js-parse" => {
             if args.len() < 3 {
                 eprintln!("usage: lilac js-parse <script.js>");

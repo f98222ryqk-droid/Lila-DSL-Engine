@@ -4321,3 +4321,32 @@ Heavy gate note: the first `test_turbo_rush_full.sh` run was interrupted by a Cl
   ~20px wider, content ~8px lower (overlay 946 vs 936 px). Not caused by
   13313d5 (it only fixed heading text/CSS mirroring); remaining items are old
   js_front/cart-build/host-bridge gaps this new Rust pipeline replaces.
+
+## Slice A12.2 (2026-12-30) — whole-script Turbo Rush JS lowering to verified LILA-SSA + VDG
+
+- Added `compiler/src/front/js_parse/lower.rs` and `lilac js-lower`: whole
+  extracted script lowers to ordinary LILA and goes through the production
+  parser, `lila_ssa::lower_program`, `lila_ssa::verify`, `codegen::gen_ssa`.
+  No `scripts/js_front.mjs`, no `dom_js`/`DOM_OP` shim, no verbatim fallback.
+  Measured: 78/78 top functions, 196/196 top statements, 191 JS functions,
+  2,453 JS statements, skipped 0, LILA 25,356 lines, SSA 319 fns / 8,859
+  blocks / 61,385 insts, `ssa_f64_ops=0`, verify OK, gen_ssa OK.
+- Added dedicated f32 trig builtins `f32_sin`/`f32_cos` for the new lowering
+  (checker, SSA typing, gen_ssa -> f32 math ops); old `fsin`/`fcos` behavior
+  and old pipeline SSA counts are unchanged. f32 default; no f64 emitted.
+- VDG whole module `--strict --per-function` (`lila_dsl` left vs `js_html5`
+  page right): 319 functions, 8,859 blocks, 61,385 insts; Tier1 PROVED
+  108/108 (observables 108, unsupported 6,620); Tier2 ISOMORPHIC 2,075/2,075
+  (f32=2,075 f64=0 q32=0); Tier3 order matched 2,297/2,297; mismatches=0,
+  unproved=0, mappings=0; all 319 per-function rows clean.
+- Added `scripts/test_a12_2.sh`: normal PASS=26 FAIL=0; `--sabotage` reverses
+  `__js_mod` float operand, VDG exits 3 with tier2 divergent=1 and per-function
+  `__js_mod` mismatch, gate exits 1 after catching it.
+- Full battery: cargo test --release 466 lib + 195 bin pass; state gate,
+  fp rules, render gate --strict, freeze_goldens --check 124 zero drift,
+  test_export --checks-only 34/0, test_a11 PASS=24/0 (with browser env),
+  test_a12_1 PASS=20/0 all green. `test_vdg_gate.sh` remains untouched and
+  fails only its pre-existing Turbo Rush value pin (`insts` 243155/244271,
+  `effects_total` 20299 from E9) because A11 changed `scripts/js_front.mjs`
+  HTML/CSS lowering; current old-pipeline values are 243702/244818 and 20486,
+  pair is 707/707, 2811/2811, 20486/20486, 0 mismatches. Not caused by A12.2.

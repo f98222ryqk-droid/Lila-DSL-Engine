@@ -918,7 +918,7 @@ pub(crate) fn check_builtin(name: &str, args: &[Expr], env: &[(String, VT)], f: 
             else { Err(format!("line {}: fsqrt() needs f32 or f64, got {:?} (cast with f32()/f64())", crate::diag::cur_pos(), vt)) }
         }
         // F2: f32/f64 transcendental builtins on the 0xFE11 MATH_EXT family.
-        "fsin" | "fcos" | "ftan" | "fasin" | "facos" | "fexp" | "fexp2" | "flog" | "flog2"
+        "fsin" | "fcos" | "f32_sin" | "f32_cos" | "ftan" | "fasin" | "facos" | "fexp" | "fexp2" | "flog" | "flog2"
         | "fsinh" | "fcosh" | "ftanh" | "fcbrt" | "fabs" | "ffloor" | "fceil" | "ftrunc" | "fround" => {
             if args.len() != 1 {
                 return Err(format!("line {}: {}() takes one argument", crate::diag::cur_pos(), name));

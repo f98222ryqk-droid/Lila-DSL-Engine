@@ -13,6 +13,9 @@
 
 #![allow(dead_code)]
 
+mod lower;
+pub use lower::{extract_inline_script, lower_html_to_lila, lower_script_to_lila, LowerReport};
+
 use std::collections::BTreeMap;
 
 // ============================================================================

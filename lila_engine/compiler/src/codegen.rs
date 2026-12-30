@@ -5551,8 +5551,8 @@ pub fn gen_ssa(ctx: &Ctx, module: &crate::lila_ssa::Module) -> Result<Code, Stri
                         let (op, imm): (u16, i32) = match name.as_str() {
                             "fsqrt" | "sqrt" => (OP_F32_SQRT, 0),
                             "fma" if args.len() == 3 => (OP_FMA_F32, 0),
-                            "fsin" => (OP_MATH_EXT, MATH_F32_SIN),
-                            "fcos" => (OP_MATH_EXT, MATH_F32_COS),
+                            "fsin" | "f32_sin" => (OP_MATH_EXT, MATH_F32_SIN),
+                            "fcos" | "f32_cos" => (OP_MATH_EXT, MATH_F32_COS),
                             "ftan" => (OP_MATH_EXT, MATH_F32_TAN),
                             "fasin" => (OP_MATH_EXT, MATH_F32_ASIN),
                             "facos" => (OP_MATH_EXT, MATH_F32_ACOS),

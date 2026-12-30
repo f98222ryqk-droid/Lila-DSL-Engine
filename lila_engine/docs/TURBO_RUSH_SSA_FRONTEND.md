@@ -177,3 +177,100 @@ Lower this parse tree into LILA-SSA through `lila_ssa::lower_program`,
 `lila_ssa::verify` and `codegen::gen_ssa`, wire it to `lilac front`/`build`,
 and retire the `scripts/js_front.mjs` fallback for Turbo Rush. This slice keeps
 lowering out so the parse acceptance is proved first.
+
+## 5. A12.2: whole-script lowering to verified LILA-SSA and VDG proof
+
+A12.2 adds `compiler/src/front/js_parse/lower.rs` (the JS AST -> typed LILA
+lowering pass) and `lilac js-lower <script.js|page.html> [--out FILE.lila]
+[--json FILE] [--no-build]`. The emitted LILA is ordinary LILA source: it goes
+through the production parser, `lila_ssa::lower_program`, `lila_ssa::verify`
+and `codegen::gen_ssa` through `compile_source`. There is no `scripts/js_front.mjs`
+call, no `dom_js`/`DOM_OP` text shim, no source pass-through, and no skip path;
+unsupported syntax still returns named `E_JS_*` rejections. Every JS function,
+arrow and function expression lowers to a generated `__jsf_*` function; large
+`update`/`render` bodies are mechanically split into continuation helpers so
+the SSA codegen frame limit is respected without changing JS semantics.
+
+### Measured lowering result (`lilac js-lower`, extracted whole script)
+
+| Item | Measured |
+|---|---:|
+| Top-level functions | **78 / 78** |
+| Top-level statements | **196 / 196** |
+| JS functions total (decl + expr + arrow) | **191 / 191** |
+| JS statements total | 2,453 |
+| Skipped nodes | **0** |
+| Emitted LILA lines | 25,356 |
+| SSA functions / blocks / instructions | 319 / 8,859 / 61,385 |
+| SSA f64 instructions | **0** |
+| `lila_ssa::verify` | OK |
+| `codegen::gen_ssa` (full `compile_source`) | OK |
+
+Type discipline: the lowering is f32 by default and emits no `: f64`
+declaration and no f64 SSA instruction (`ssa_f64_ops=0`, checked by the gate).
+The policy remains: f64 is allowed only for transform/matrix accumulators and
+must be rounded back to f32 at the WebGL boundary. This slice emits none; the
+current runtime helper values and script arithmetic are all f32. For trig the
+lowering emits dedicated f32 builtins `f32_sin`/`f32_cos` (typed f32 by the
+checker/SSA and mapped to the engine's f32 math ops by gen_ssa), so hidden
+f64 ops are not introduced; the old `fsin`/`fcos` behavior and old pipeline
+counts are left unchanged.
+
+### VDG result (`lila_dsl` left vs `js_html5` source page, `--strict --per-function`)
+
+Command:
+
+```
+lilac vdg --left <lowered.lila> --right demo/turbo_rush/turbo_rush_source.html \
+  --frontend-left lila_dsl --frontend-right js_html5 \
+  --json <report.json> --strict --per-function
+```
+
+Module coverage (both sides equal): 319 functions, 8,859 blocks, 61,385
+instructions. The E9 JS frontend reaches the VDG through verified LILA-SSA;
+it has no direct JS AST lifter. The right source page is therefore lowered by
+the new Rust front end into LILA-SSA before lifting, while the left side is the
+already-lowered `.lila`. The proof is an equivalence proof between the emitted
+LILA module and the page as lowered by this front end; it is not an independent
+proof of JavaScript source semantics.
+
+| Tier | Coverage / comparison | Result |
+|---|---|---|
+| Tier 1 integer roots | 108 instruction roots, 108 integer observables, 324 nodes, 214 leaf args; 6,620 `int_unsupported` fragments | **PROVED 108**, BOUNDED-EQUIVALENT 0, REFUTED 0, INCONCLUSIVE 0; unmatched left 0, right 0 |
+| Tier 2 f32/f64/Q32.32 | 2,075 fp roots (f32_ops 2,075, f64_ops 0, q32_ops 0), canon_f32 2,297 | **ISOMORPHIC 2,075 / 2,075**, divergent 0, unmatched 0 |
+| Tier 3 effects/RNG/UI | 2,297 effects (store 2,297, RNG 0, UI text 0) | **order matched 2,297 / 2,297**, divergent functions 0, store/RNG/UI mismatch 0 |
+| Whole module | 319 functions compared, left-only 0, right-only 0 | **mismatches=0, unproved=0, mappings=0** |
+| Per function | 319 rows | **all 319 rows mismatches=0, unproved=0**, both sides present |
+
+Unproved roots: none in the pair comparison (0 unmatched, 0 bounded, 0
+inconclusive, 0 refuted). Fragment boundary, stated honestly: Tier 1 still
+reports 6,620 `int_unsupported` integer fragments that the lifter does not
+model (casts, f32-fed comparisons, unmodelled producers), and 0 RNG effects in
+Turbo Rush; those are not claimed as proved by the VDG.
+
+### Sabotage leg
+
+`LILA_A12_2_SABOTAGE=1` reverses a float operand in the lowered `__js_mod`
+helper (`a - f32(int(a / b)) * b` -> `f32(int(a / b)) * b - a`). The gate
+asserts the wrong lowering landed in the emitted `.lila`, then runs the same
+`lilac vdg ... --strict --per-function` command. Measured: VDG exit **3**,
+`tier2 divergent=1`, `mismatches=1`, tier-2 mapping naming `__js_mod`, and the
+per-function row for `__js_mod` has `mismatches=1`. The sabotage leg therefore
+exits non-zero only after the VDG catches the fault (not a structural check).
+
+### Gate
+
+`scripts/test_a12_2.sh`:
+
+- normal: **PASS=26 FAIL=0** (source pin, whole-script `js-lower` counts and
+  verify/gen_ssa, no forbidden shim/f64, `E_JS_CLASS` rejection, VDG strict
+  whole + 319 per-function rows all clean);
+- `--sabotage`: planted wrong lowering lands, VDG exit 3 catches it, gate
+  exits 1 with `SABOTAGE OK` and `SABOTAGE_OK`.
+
+## 6. What remains outside A12.2
+
+Wiring the new front end as the default `lilac front`/`build` path for Turbo
+Rush and retiring the old `scripts/js_front.mjs` fallback are still a later
+slice; A12.2 proves the lowering and VDG path without changing the old
+pipeline or its goldens.
