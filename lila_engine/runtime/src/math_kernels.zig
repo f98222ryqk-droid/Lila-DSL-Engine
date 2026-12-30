@@ -316,3 +316,180 @@ pub fn ceil(x: f32) f32 {
 pub fn round(x: f32) f32 {
     return roundKernel(x, .round);
 }
+
+// ===========================================================================
+// EXPLOG GROUP: exp, log, pow
+// ===========================================================================
+
+const LN2_HI: f32 = 0.693145751953125; // 0x3F317200: k*HI exact for |k| <= 255
+const LN2_LO: f32 = 1.428606765330187e-06; // 0x35BFBE8E
+const INV_LN2: f32 = 1.4426950216293335; // 0x3FB8AA3B
+const SQRT2: f32 = 1.4142135381698608; // 0x3FB504F3
+
+/// exp(x), pure f32. Valid on [-104, 89] (finite); overflow gives +inf,
+/// underflow gives +0. NaN in -> canonical NaN.
+pub fn exp(x: f32) f32 {
+    const b: u32 = @bitCast(x);
+    if (isNanBits(b)) return @bitCast(NAN_BITS);
+    if (b == INF_BITS) return x;
+    if (b == 0xFF80_0000) return @bitCast(@as(u32, 0)); // -inf -> +0
+    if (x > 88.72283935546875) return @bitCast(INF_BITS);
+    if (x < -103.97208404541016) return @bitCast(@as(u32, 0));
+    if (absBits(b) == 0) return 1.0;
+
+    const kf: f32 = @round(x * INV_LN2);
+    const k: i32 = @intFromFloat(kf);
+    var r = fma(-kf, LN2_HI, x);
+    r = fma(-kf, LN2_LO, r);
+
+    var p: f32 = 1.9841270e-4; // 1/7!
+    p = fma(r, p, 1.3888889e-3); // 1/6!
+    p = fma(r, p, 8.3333338e-3); // 1/5!
+    p = fma(r, p, 4.1666668e-2); // 1/4!
+    p = fma(r, p, 1.6666667e-1); // 1/3!
+    p = fma(r, p, 0.5);
+    p = fma(r, p, 1.0);
+    p = fma(r, p, 1.0);
+
+    if (k > 128) return @bitCast(INF_BITS);
+    if (k == 128) {
+        // p in [0.707, 1.414]; scale by 2^127 first (safe), then by 2.
+        const scale: f32 = @bitCast(@as(u32, 254) << 23); // 2^127
+        return @bitCast(canonBits(@bitCast((p * scale) * 2.0)));
+    }
+    if (k >= -126) {
+        const scale: f32 = @bitCast(@as(u32, @intCast(k + 127)) << 23);
+        return @bitCast(canonBits(@bitCast(p * scale)));
+    }
+    if (k < -150) return @bitCast(@as(u32, 0));
+    if (k == -150) {
+        // p * 2^-150 = (p/2) * 2^-149; one correctly-rounded subnormal product.
+        const min_sub: f32 = @bitCast(@as(u32, 1));
+        return @bitCast(canonBits(@bitCast((p * 0.5) * min_sub)));
+    }
+    var y = p * @as(f32, @bitCast(@as(u32, 0x0080_0000))); // 2^-126
+    const k2: i32 = k + 126; // -23..0
+    if (k2 != 0) {
+        const scale2: f32 = @bitCast(@as(u32, @intCast(127 + k2)) << 23);
+        y *= scale2;
+    }
+    return @bitCast(canonBits(@bitCast(y)));
+}
+
+/// Natural log, pure f32. Valid for every positive finite f32 (normals and
+/// subnormals). log(+-0) = -inf, negative = NaN, +inf = +inf.
+pub fn log(x: f32) f32 {
+    const b: u32 = @bitCast(x);
+    if (isNanBits(b)) return @bitCast(NAN_BITS);
+    if (b == INF_BITS) return x;
+    if (b == 0x8000_0000 or b == 0) return @bitCast(@as(u32, 0xFF80_0000)); // -inf
+    if ((b & 0x8000_0000) != 0) return @bitCast(NAN_BITS);
+    if (b == 0x3F80_0000) return @bitCast(@as(u32, 0)); // log(1) = +0
+
+    var b2 = b;
+    var k: i32 = 0;
+    if ((b >> 23) & 0xFF == 0) {
+        const xs = x * 16777216.0; // 2^24: exact power-of-two scale
+        b2 = @bitCast(xs);
+        k -= 24;
+    }
+    k += @as(i32, @intCast((b2 >> 23) & 0xFF)) - 127;
+    var m: f32 = @bitCast((b2 & 0x007F_FFFF) | 0x3F80_0000);
+    if (m > SQRT2) {
+        m *= 0.5;
+        k += 1;
+    }
+    const t = (m - 1.0) / (m + 1.0);
+    const t2 = t * t;
+    var p: f32 = 2.0 / 11.0;
+    p = fma(t2, p, 2.0 / 9.0);
+    p = fma(t2, p, 2.0 / 7.0);
+    p = fma(t2, p, 0.4);
+    p = fma(t2, p, 0.6666667);
+    p = fma(t2, p, 2.0);
+    const series = t * p;
+    const kf: f32 = @floatFromInt(k);
+    var res = fma(kf, LN2_HI, series);
+    res = fma(kf, LN2_LO, res);
+    return @bitCast(canonBits(@bitCast(res)));
+}
+
+inline fn isIntegerBits32(b: u32) bool {
+    const ab = absBits(b);
+    if (ab == 0 or ab >= INF_BITS) return false;
+    const e: i32 = @as(i32, @intCast((ab >> 23) & 0xFF)) - 127;
+    if (e < 0) return false;
+    if (e >= 23) return true;
+    const frac_bits: u5 = @intCast(23 - e);
+    const mask = (@as(u32, 1) << frac_bits) - 1;
+    return (ab & mask) == 0;
+}
+
+inline fn isOddIntegerBits32(b: u32) bool {
+    const ab = absBits(b);
+    if (ab == 0 or ab >= INF_BITS) return false;
+    const e: i32 = @as(i32, @intCast((ab >> 23) & 0xFF)) - 127;
+    if (e < 0) return false;
+    if (e >= 24) return false; // |y| >= 2^24 is always even in f32
+    const shift: u5 = @intCast(23 - e);
+    return ((ab >> shift) & 1) != 0;
+}
+
+/// pow(x, y), pure f32: sign/exponent special cases then exp(y * log(|x|)).
+/// Valid for positive finite bases and finite exponents; special values
+/// (zero, +/-inf, negative base with integer exponent) follow F2/IEEE.
+pub fn pow(x: f32, y: f32) f32 {
+    const xb: u32 = @bitCast(x);
+    const yb: u32 = @bitCast(y);
+    const axb = absBits(xb);
+    const ayb = absBits(yb);
+    if (ayb == 0) return 1.0; // y == +-0 -> 1 for every x, including NaN
+    if (xb == 0x3F80_0000) return 1.0; // +1^y = 1
+    if (isNanBits(yb) or isNanBits(xb)) return @bitCast(NAN_BITS);
+    const xneg = (xb >> 31) != 0;
+    const yneg = (yb >> 31) != 0;
+    const y_inf = ayb == INF_BITS;
+    const x_inf = axb == INF_BITS;
+    if (y_inf) {
+        if (axb == 0x3F80_0000) return 1.0; // |x| == 1
+        if (axb > 0x3F80_0000) return if (yneg) @bitCast(@as(u32, 0)) else @bitCast(INF_BITS);
+        return if (yneg) @bitCast(INF_BITS) else @bitCast(@as(u32, 0));
+    }
+    if (x_inf) {
+        if (!xneg) return if (yneg) @bitCast(@as(u32, 0)) else @bitCast(INF_BITS);
+        if (isIntegerBits32(yb)) {
+            const odd = isOddIntegerBits32(yb);
+            if (yneg) return if (odd) @bitCast(@as(u32, 0x8000_0000)) else @bitCast(@as(u32, 0));
+            return if (odd) @bitCast(@as(u32, 0xFF80_0000)) else @bitCast(INF_BITS);
+        }
+        return if (yneg) @bitCast(@as(u32, 0)) else @bitCast(INF_BITS);
+    }
+    if (axb == 0) {
+        const odd = isIntegerBits32(yb) and isOddIntegerBits32(yb);
+        const neg_res = xneg and odd;
+        if (yneg) {
+            if (neg_res) return @bitCast(@as(u32, 0xFF80_0000));
+            return @bitCast(INF_BITS);
+        }
+        if (neg_res) return @bitCast(@as(u32, 0x8000_0000));
+        return @bitCast(@as(u32, 0));
+    }
+    // Exact exponent shortcuts keep boundary values bit-exact.
+    if (y == 1.0) return x;
+    if (y == -1.0) return 1.0 / x;
+    var neg_res = false;
+    var ax = x;
+    if (xneg) {
+        if (!isIntegerBits32(yb)) return @bitCast(NAN_BITS);
+        neg_res = isOddIntegerBits32(yb);
+        ax = -x;
+    }
+    const l = log(ax);
+    const z = y * l;
+    const r = exp(z);
+    if (neg_res) {
+        const rb: u32 = @bitCast(r);
+        return @bitCast(rb ^ 0x8000_0000);
+    }
+    return r;
+}
