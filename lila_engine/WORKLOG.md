@@ -4690,3 +4690,78 @@ Heavy gate note: the first `test_turbo_rush_full.sh` run was interrupted by a Cl
   sabotage rc=1; `test_vdg_gate.sh` unchanged PASS=21 FAIL=1 (known stale
   Turbo Rush pin only). No golden hashes, existing gate assertions,
   rules/opcodes, wire format, default behavior, or VDG pin changed.
+
+## E10.3a speed follow-up — limb mul + 64x64 magic, no u256 (2026-12-30)
+
+- Same branch `agent/E10.3a`, same COORDINATION row, new commit. No IR
+  lowering, no default build/wiring, no golden hashes, no rules/opcodes, no
+  wire change; `test_vdg_gate.sh` pin untouched.
+- `mul_q32` hot path rewritten limb-based: split both magnitudes into lo/hi
+  32-bit halves, four 64-bit partial products `p00..p11`, explicit mid carries
+  into 96-bit quotient limbs, branchless RNE with guard/sticky/lsb on the
+  discarded low 32 bits (`inc = guard & (sticky | (q_lo & 1))`), branchless
+  `absU64`. The u128 product stays probe reference only. Sabotage modes are
+  comptime specializations (`mul_q32_mode`/`const_div_q32_mode`), so no
+  runtime sabotage branch in the normal hot path.
+- Constant divisor widened to the union: raw `1..=65535` (old) AND Q32.32
+  literals `k<<32` for `k=1..=65535` (new; includes `1<<32`, `3<<32`, largest
+  accepted `65535<<32` = 281,470,681,743,360). No u256 in shipped path: raw
+  magic uses four 64x64->128 partial products and keeps only high terms at
+  `shift>=96`; scaled magic fits 64 bits and uses one 64x64->128 multiply
+  plus shift; `±1.0` is identity/negation with MIN saturation. Proof
+  `NMAX*(D-1) < 2^shift`, `M=ceil(2^shift/D)`; too-small width rejected.
+  Widths over accepted set: width32=4 (raw ±1, scaled ±1.0), width64=131068
+  (scaled k>=2), width128=131068 (raw D>=2).
+- Sabotage: kept bad-shift (32->31, 544 mismatches) and bad-magic (magic LSB
+  xor 1, 18 mismatches); added bad-carry for the new limb code. First try
+  dropped mid carries c1+c2 into q_hi: 0 mismatches because saturation hid
+  it; replaced by dropping the p00 high-word carry into the mid limb -> 126
+  mismatches, probe rc=1, gate rc=1. All three caught.
+- Exactness clean gate PASS=4 FAIL=0: fixed 810 mul + 810 div pairs 0
+  mismatches; random 262,144 each seed 0xe103a5eed 0 mismatches; exhaustive
+  all 65,536 swizzled 16-bit pairs 0 mismatches; constant coverage 262,140
+  accepted divisors, 0 build/proof failures, 3,145,680 bit checks,
+  widening_raw_ok=true, widening_scaled_ok=true, includes_1_0=true,
+  includes_3_0=true, out-of-range rejected; edge cases_fail=0; total checks
+  mul=328,490 div=3,474,170 total_mismatches=0; default path no q32_fast.
+- Speed before -> after (same shared VM, ReleaseFast, 131072 random
+  full-range cases; before 5 interleaved pairs one run, after 3 runs x 11
+  interleaved triples, median ns/op; opt = probe compiler-optimized
+  equivalent; before probe had no opt baseline):
+  - mul: 8.86 vs ref 5.24 (1.69x slower) -> 3.07 vs ref 4.80 and opt 4.76
+    (0.64x / 0.64x, faster). Repeated clean runs: fast 3.07-3.63, ref
+    4.80-6.80, opt 4.76-6.23. **Mul target met on the first attempt of this
+    commit.**
+  - div full: before 13.41 vs ref 14.93 (0.90x) -> 13.31 vs ref 14.28
+    (0.93x) and opt 12.12 (1.10x slower than opt). Repeated fast
+    13.31-17.32, ref 14.28-17.96, opt 12.12-15.73.
+  - div small numerator: before 16.21 vs ref 15.65 (1.04x) -> 15.58 vs ref
+    18.69 (0.83x) and opt 13.29 (1.17x slower than opt). Repeated fast
+    15.58-19.08, ref 16.84-18.69, opt 13.29-16.63; around parity with ref,
+    slower than opt. No div speedup claim beyond these numbers.
+  - const scaled 3.0 (`3<<32`): not in old range -> 1.40 vs ref 5.21 and opt
+    4.04 (0.27x / 0.35x, ~3-4x faster). Repeated fast 1.40-1.83, ref
+    5.21-6.88, opt 4.04-5.27.
+  - const scaled 1.0 (`1<<32`): not in old range -> 0.28 vs ref 0.63 and opt
+    0.28 (0.44x / 1.00x, parity with compiler identity). Repeated fast
+    0.28-0.33, ref 0.63-0.79, opt 0.28-0.34.
+  - const raw 3: before 14.99 vs ref 6.44 (2.33x slower) -> 5.19 vs ref 5.45
+    and opt 5.45 (0.95x / 0.95x, slightly faster). Repeated fast 5.19-6.60,
+    ref 5.45-6.90, opt 5.45-6.91.
+  - Outliers on shared VM 2-8x; ranges printed by probe; no div speedup
+    claim; compiler-optimized div remains faster than small/full div fast.
+- What did not work: old generic-u128 mul (1.69-2.07x slower), old u256 const
+  path (2.33-5.0x slower), dropped c1+c2 limb sabotage (not observable, 0
+  mismatches), small-numerator div still slower than opt baseline. The first
+  attempt of this commit met the mul target, so no second speed attempt was
+  needed; previous commit was the first failed speed attempt.
+- Docs updated: `docs/Q32_FAST_E10_3A.md` (before/after table, ranges, failed
+  attempts, widened accepted set). Battery on branch: `cargo test --release`
+  471 lib + 195 bin pass (2 ignored); `test_state_gate.sh` 90/90 + 9/9;
+  `test_fp_rules.sh` PASS; `render_gate.sh --strict` ALL GREEN 26/26;
+  `freeze_goldens.sh --check` 124 files zero drift; `test_export.sh
+  --checks-only` PASS=34 FAIL=0; `test_e10_1.sh` 10/0 + sabotage rc=1;
+  `test_e10_2.sh` 11/0 + sabotage rc=1; `test_e10_2b.sh` 8/0 + sabotage
+  rc=1; `test_e10_2c.sh` 7/0 + sabotage rc=1; `test_e10_3a.sh` 4/0 + all
+  three sabotage legs caught rc=1; `test_vdg_gate.sh` unchanged PASS=21
+  FAIL=1 (known stale Turbo Rush report pin only).
