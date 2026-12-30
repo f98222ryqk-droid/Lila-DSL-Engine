@@ -4632,3 +4632,61 @@ Heavy gate note: the first `test_turbo_rush_full.sh` run was interrupted by a Cl
   11/0 + sabotage rc=1; `test_e10_2b.sh` 8/0 + sabotage rc=1;
   `test_e10_2c.sh` 7/0 + sabotage rc=1. No golden hashes, existing gate
   assertions, rules/opcodes, or other lanes' rows were changed.
+
+## Slice E10.3a — opt-in exact fast Q32.32 mul/div + constant-divisor magic (2026-12-30)
+
+- New standalone library `runtime/src/q32_fast.zig` (opt-in only; nothing in
+  default build/q32.zig/VM/AOT/compiler/opcodes/wire imports it). Rounding rule
+  everywhere: **round-to-nearest-even (RNE) on the magnitude**, then sign and
+  saturate to i64 raw range. Widening reference lives only in
+  `runtime/src/q32_fast_probe.zig` (`refMul` i128 product, `refDiv` u128
+  `(abs(a)<<32)/abs(b)`, one RNE step, saturate). Divisor zero returns defined
+  `0` (no trap); overflow saturates; MIN magnitude is `u64(1)<<63`.
+- `mul_q32`: exact 64x64 -> 128 u128 product (one hardware low/high mul; four-
+  limb `mulU64Wide` kept as helper), shift 32, RNE. No float, no `as f32`.
+- `div_q32`: when `abs(a) <= 0xFFFFFFFF` numerator fits u64; clz-normalize
+  divisor/numerator and do one u64 divide when the shifted numerator fits,
+  else one exact u64 divide with exact remainder;`abs(a)` larger uses exact
+  u128 widening divide with exact remainder. No truncating fallback.
+- Constant divisor: Granlund-Montgomery magic multiply-high + shift built at
+  build time for accepted `1 <= |d| <= 65535` raw (d==0 defined zero kind);
+  widths 32/64/128 tried in order, width too small rejected (never inexact).
+  Proof condition checked: `(2^95)*(D-1) < 2^shift`, `M = ceil(2^shift/D)`.
+  Width32 accepts only |d|==1 (2 divisors), width64 none, width128 the other
+  131,068. Common Q32.32 raw constants >65535 (e.g. 1.0 = 1<<32) are outside
+  this slice's accepted magic range and use dynamic `div_q32`; ask Sanad
+  whether to widen to full i64/common literals next.
+- New gate `scripts/test_e10_3a.sh` builds probe with `zig build-exe -O
+  ReleaseFast`. Clean run PASS=4 FAIL=0: fixed 599 mul + 599 div pairs
+  (edges x edges + RNE ties) 0 mismatches; random 262,144 pairs each mul/div,
+  seed 0xe103a5eed, 0 mismatches; exhaustive reduced domain all 65,536 16-bit
+  patterns swizzled into high/low halves of both operands = 65,536 mul +
+  65,536 div pairs, 0 mismatches; constant-divisor whole accepted range
+  1..=65535 both signs = 131,070 divisors, 0 build/proof failures, 1,572,840
+  bit checks, widening true, out-of-range rejected; hard edges include
+  overflow/wraparound, negatives, zero divisor, dividend<divisor,
+  divisor raw 1 and 1.0, MIN negated/-1.0 -> cases_fail=0; total checks
+  mul=328,279 div=1,901,119 total_mismatches=0; default path has no
+  q32_fast reference. `--sabotage` plants 32->31 shift (375 mismatches) and
+  xor-1 magic (20 mismatches); both land, probe rc=1, gate rc=1.
+- Speed (same shared VM, ReleaseFast, 131,072 random cases/pair, 5 interleaved
+  fast/ref pairs, median ns/op; latest gate run): mul 8.86 vs ref 5.24
+  (1.69x slower); div full-range 13.41 vs 14.93 (0.90x, modestly faster);
+  div small-numerator 16.21 vs 15.65 (1.04x slightly slower); const_div
+  divisor 3 magic 14.99 vs 6.44 (2.33x slower). Repeated runs vary ~1.5-2x
+  on shared VM (ranges: mul 1.69-2.07x slower, full-div 0.79-1.00x,
+  small-div 0.75-1.20x, magic 2.3-5.0x slower). Plainly: **mul is not
+  faster than widening reference yet**; full div around parity-to-modestly
+  faster; small div around parity; constant magic slower than compiler-
+  optimized constant reference because of u256 multiply. No speedup claim
+  beyond these measurements.
+- Docs: `docs/Q32_FAST_E10_3A.md`. Battery on branch: `cargo test --release`
+  471 lib + 195 bin pass (2 ignored); `test_state_gate.sh` 90/90 + 9/9;
+  `test_fp_rules.sh` PASS; `render_gate.sh --strict` ALL GREEN 26/26;
+  `freeze_goldens.sh --check` 124 files zero drift; `test_export.sh
+  --checks-only` PASS=34 FAIL=0; `test_e10_1.sh` 10/0 + sabotage rc=1;
+  `test_e10_2.sh` 11/0 + sabotage rc=1; `test_e10_2b.sh` 8/0 + sabotage
+  rc=1; `test_e10_2c.sh` 7/0 + sabotage rc=1; `test_e10_3a.sh` 4/0 +
+  sabotage rc=1; `test_vdg_gate.sh` unchanged PASS=21 FAIL=1 (known stale
+  Turbo Rush pin only). No golden hashes, existing gate assertions,
+  rules/opcodes, wire format, default behavior, or VDG pin changed.
