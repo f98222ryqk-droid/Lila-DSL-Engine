@@ -1,0 +1,108 @@
+# A12.5 — Turbo Rush SSA live host on iPhone: diagnostic and hardening
+
+Page: `lila_engine/web/js_cart_ssa.html` (route `/js_cart_ssa`, production
+`https://lila-web-one.vercel.app/js_cart_ssa`).
+Branch: `agent/A12.5-ios`. No cart, wasm, compiler, runtime, golden or gate
+script changed.
+
+## 1. Symptom
+
+On an iPhone in Safari the menu shows the 3D scene (road, car, trees,
+mountains). After typing a name and pressing START ENGINE the race HUD works
+(score rises, speed ~92 km/h, hearts, pause/sound, BOOST), but the canvas area
+shows only the flat blue sky and the sun glow. The sky is the page background
+(`--sky:#9FDDF7`) plus the DOM `.sun`/`.vignette` layers above the canvas, so
+the visible result is what you see when the WebGL drawing buffer is no longer
+produced: either a lost context (canvas transparent) or a context that only
+clears to the sky colour (`0.62, 0.85, 0.96`).
+
+## 2. Root cause status (honest)
+
+**Not proven on the device yet.** The strongest candidate is a silent real
+WebGL context loss on the host canvas:
+
+- The cart's own `webglcontextlost` listener (`contextLost = true`, `nogl`
+  message) lives in the cart's virtual DOM, not on the real `<canvas id="c">`.
+  The host had no listener, so a real context loss was invisible, the host
+  kept calling the frame loop and the cart kept drawing into a dead context.
+  DOM/HUD mirroring kept running, which matches the report.
+- The host sizes the backing store with full `devicePixelRatio`. On an iPhone
+  at DPR 3 in a 390x844 CSS viewport that is **1170x2532 = 2,962,440 px**
+  (plus MSAA/depth/preserveDrawingBuffer). The original game caps DPR at 2
+  (`Math.min(devicePixelRatio, 2)`), i.e. **780x1688 = 1,316,640 px** — 44.5%
+  of the pixels, 2.25x fewer. The host was larger than the original game on
+  exactly the same device.
+- Focusing the name field opens and closing the keyboard/URL bar fires
+  `resize`; `liveApplyViewport()` reallocates the large WebGL backing store
+  each time. iOS has tight per-context memory limits, so a reallocation around
+  START is a plausible trigger.
+- The alternative (draws happen but only sky is visible, e.g. driver-specific
+  shader/uniform/precision failure) is not excluded.
+
+What proves or rejects it: the `?diag=1` readout below on the iPhone. If
+`ctxLost` / `contextlost ev` shows a loss, the candidate is proven. If
+`ctxLost: false`, draw counts rise and `glErr` is clean, the loss theory is
+rejected and the readout points at the GL state/precision path instead.
+
+## 3. Diagnostic switch (`?diag=1`)
+
+Opt-in overlay, fixed at the bottom, readable on a phone, no console needed.
+Inert when `?diag=1` is absent: no element, no timer, no extra GL query, no
+per-call opcode ring. Fields:
+
+- `ctxLost`: `gl.isContextLost()` and the host flag.
+- `canvas`: backing-store width x height and CSS viewport.
+- `dpr`: device DPR, effective DPR, active cap, iOS flag, explicit `?dpr=`.
+- `glErr`: `gl.getError()` code and name (diag mode only reads it).
+- `lila_js_error_code`: when the wasm exports it (`n/a` otherwise).
+- `draws/frame` and `total`: draw calls (opcodes 32/33) counted in the bridge.
+- `contextlost ev` / `contextrestored ev`: event counts, age, status message.
+- `last5 GL`: last five bridge opcodes with names.
+
+## 4. Context-loss handling
+
+- `webglcontextlost`: `preventDefault()`, records the event, sets
+  `live.stopped = true`; the rAF loop stops scheduling.
+- `webglcontextrestored`: re-runs `lila_js_glreal_set(1)`, rebuilds the bridge
+  GL objects and state from a resource mirror under the **same handle ids**
+  the cart holds in wasm memory, re-applies the viewport and resumes the loop.
+  The bridge mirror records shader type/source, program shader attachments,
+  buffer data copies, uniform location (program, name), uniform last values,
+  enabled caps, clear colour, viewport, program/buffer bindings and vertex
+  attrib pointers. Normal path issues no extra gl calls.
+- The race continues from existing wasm state because the cart's cached
+  program/buffer/uniform-cache values stay valid.
+
+## 5. Conservative iOS path (`?dpr=`)
+
+- iOS user agents (iPhone/iPad/iPod, and iPadOS `MacIntel` + touch) cap the
+  backing-store DPR at 2. CSS size is unchanged (`width:100%;height:100%`).
+  Non-iOS keeps full DPR.
+- `?dpr=N` sets the cap explicitly; `?dpr=3` on an iPhone reproduces the old
+  uncapped path (same DPR, same pixel count) to prove the cap is the only
+  difference.
+- Pixels on a 390x844 CSS viewport: old DPR 3 = 1170x2532 = 2,962,440 px;
+  new cap 2 = 780x1688 = 1,316,640 px (saves 1,645,800 px, 44.5% remain).
+  Other viewports scale by the same 2.25x area factor.
+
+## 6. Diagnostic URL
+
+- `https://lila-web-one.vercel.app/js_cart_ssa?live=1&gl=real&cart=turbo_rush_ssa_html.libyte&wasm=lila_domjs_ssa.wasm&diag=1`
+- Old-DPR reproduction on the same build:
+  `...&wasm=lila_domjs_ssa.wasm&dpr=3&diag=1`
+
+## 7. Checks and limits
+
+- `freeze_goldens.sh --check`: 124 files, zero drift.
+- `test_fp_rules.sh`: PASS.
+- `node --check` on the page script: OK.
+- Bridge rebuild exercised with a synthetic fake WebGL (lose/restore, shader,
+  program, two buffers, uniforms, state, handle reuse): all pass. This is not
+  a real browser.
+- NOT run in this environment (no cargo/zig/lilac/Playwright): `cargo test
+  --release`, `test_state_gate.sh`, `render_gate.sh --strict`,
+  `test_export.sh --checks-only`, `test_vdg_gate.sh`. No file they cover
+  changed.
+- NOT verified: real iPhone Safari, real context loss/restore, desktop visual
+  re-check. Desktop route has no `?diag=1`, non-iOS DPR is unchanged and the
+  bridge issues the same GL calls in the same order.

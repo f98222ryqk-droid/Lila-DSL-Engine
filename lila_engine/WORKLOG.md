@@ -1,3 +1,49 @@
+# Slice A12.5 — Turbo Rush SSA live host on iPhone: diagnostic + context-loss recovery + iOS DPR cap (2026-12-30)
+
+- Page touched: `lila_engine/web/js_cart_ssa.html` only. Branch `agent/A12.5-ios`
+  (commit 3e7e75f). No cart, wasm, compiler, runtime, golden or gate script edit.
+- **Symptom/evidence**: menu 3D scene renders; after START ENGINE on iPhone
+  Safari only `--sky` body background + DOM `.sun` glow show, while DOM/HUD
+  logic continues. Host had no real `webglcontextlost` listener (the cart's
+  listener is on its virtual DOM), and backing store used full DPR 3
+  (1170x2532 = 2,962,440 px on 390x844) vs the original game's own cap 2
+  (780x1688 = 1,316,640 px, 44.5%, 2.25x fewer).
+- **Root cause: NOT PROVEN on device.** Strongest candidate: silent real WebGL
+  context loss (e.g. iOS reallocation/memory pressure on resize/keyboard).
+  Alternative (draws run but sky only, driver/shaders) not excluded. Proof is
+  the `?diag=1` readout on the phone: `ctxLost`/`contextlost ev` > 0 proves the
+  loss; clean values reject it.
+- **Diagnostic `?diag=1`** (inert when absent: no DOM, no timer, no GL query,
+  no opcode ring): shows `gl.isContextLost()`, canvas/CSS size, device/effective
+  DPR and cap, `gl.getError()`, `lila_js_error_code()`, bridge draws/frame and
+  total, `webglcontextlost`/`webglcontextrestored` event counts/age/message,
+  and last 5 GL opcodes. `stepFrame`/`liveLoop` call `glBridge.beginFrame()`.
+- **Context-loss fix**: host listens on real canvas; lost -> `preventDefault()`
+  and stop live rAF loop; restored -> re-run `lila_js_glreal_set(1)`, rebuild
+  all GL objects/state from a bridge mirror (shaders+sources, program
+  attachments, buffer data copies, uniform locations/last values, caps, clear
+  colour, viewport, bindings, attrib pointers) under the same handle ids the
+  cart caches in wasm, re-apply viewport, resume loop. Normal path keeps the
+  same GL calls/order; added bookkeeping only.
+- **iOS DPR path**: iOS UA caps backing store DPR at 2 (CSS size unchanged);
+  full DPR elsewhere. `?dpr=N` explicit override (e.g. `?dpr=3` reproduces old
+  value on iPhone). Pixels 390x844: old 2,962,440 -> new 1,316,640 (-44.5%).
+- **Deployed** to Vercel project `lila-web`, deployment
+  `dpl_GxLaEiJVcQiyY3fgSpacDNMrfgc5` (READY, production alias
+  `lila-web-one.vercel.app`). Diagnostic URL:
+  `https://lila-web-one.vercel.app/js_cart_ssa?live=1&gl=real&cart=turbo_rush_ssa_html.libyte&wasm=lila_domjs_ssa.wasm&diag=1`
+  (old-DPR repro adds `&dpr=3`).
+- **Checks run**: `freeze_goldens.sh --check` 124 files zero drift;
+  `test_fp_rules.sh` PASS; inline script `node --check` OK; synthetic fake-GL
+  harness for bridge lose/restore passes 25/25 (shader/program/buffers/uniforms/
+  state/handle reuse; not a real browser); `git diff --check` clean.
+- **NOT run** (no cargo/zig/lilac/Playwright in this environment): `cargo test
+  --release`, `test_state_gate.sh`, `render_gate.sh --strict`,
+  `test_export.sh --checks-only`, `test_vdg_gate.sh`. **NOT verified**: real
+  iPhone Safari, real context loss/restore, desktop visual re-check. Need from
+  Sanad: screenshot of the `?diag=1` readout at race start (and with `&dpr=3`).
+  Doc: `lila_engine/docs/IOS_LIVE_HOST_A12_5.md`.
+
 ## C8b claim — transport state before coding (2026-12-29, Agent-C)
 
 - `runtime/src/netcode.zig` is the socket-free C8 core (max state 400 bytes,
