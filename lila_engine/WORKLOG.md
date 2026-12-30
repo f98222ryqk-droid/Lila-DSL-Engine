@@ -4906,3 +4906,45 @@ Supersedes the "v21 default" and export-failure notes above.
   (2 ignored); state 90/90 + 9/9; fp PASS; render ALL GREEN 26/26 (restored);
   freeze 124 zero drift; export PASS=34 FAIL=0; vdg PASS=21 FAIL=1 known stale
   Turbo Rush pin. No prebuilt binaries changed from parent. No three-strike.
+
+## E10.4 — pure-f32 math kernels (opt-in)
+
+- Branch `agent/E10.4`, claimed row in `COORDINATION.md`; commit groups: claim
+  row, trig (`sin/cos/tan/atan2`), basic (`sqrt/rsqrt/floor/ceil/round`),
+  exp/log/pow, then probe/gate/docs.
+- New `runtime/src/math_kernels.zig`: strictly f32 arithmetic + integer bits +
+  the existing `ffast.fma` leaf; no f64, std.math or libm. No default engine,
+  Wasm, compiler, VM, bridge or shader file imports it. Prebuilt wasm/runner
+  bytes stay unchanged.
+- Accuracy against the shipped F2 reference (sqrt/rsqrt against f64 rounded;
+  floor/ceil/round against ffast): fixed edge set + 200,000 seeded random
+  (0xE1042026C0FFEE) + full exponent-bin sweep over declared domains:
+  - sin worst 2 ULP, cos 2, tan 3, atan2 3, sqrt 0, rsqrt 2,
+    exp 1, log 2, floor/ceil/round 0, pow 190.
+  - 0 contract errors on fixed edges; sweep counts 522k-774k per unary kernel,
+    522,244 atan2 pairs, 170,560 pow pairs.
+  - Six-limb f32 pi/2 reduction gives accurate trig near zeros for
+    |x|<=10000; 3-step Newton rsqrt with 2^24 subnormal scaling.
+- Speed (21 alternating runs, 32,768 calls/run, ns/call median [range]):
+  - sin 16.76 [15.35,49.11] vs 112.25 [104.59,238.57] = 0.149x
+  - cos 16.11 [15.57,20.44] vs 108.89 [103.14,176.51] = 0.148x
+  - tan 15.99 [15.26,82.25] vs 176.47 [168.85,265.92] = 0.091x
+  - atan2 9.25 [8.58,12.45] vs 307.23 [282.64,524.13] = 0.030x
+  - exp 12.72 [12.14,14.88] vs 92.22 [88.54,101.09] = 0.138x
+  - log 7.99 [7.70,9.70] vs 94.48 [90.78,104.64] = 0.085x
+  - pow 55.84 [54.56,63.79] vs 127.82 [123.19,145.14] = 0.437x
+  - sqrt 1.383 [1.365,2.011] vs 0.929 [0.908,2.287] = 1.489x SLOWER
+  - rsqrt 6.358 [6.203,30.211] vs 2.640 [2.598,3.586] = 2.409x SLOWER
+  - floor 1.300 vs 1.084 = 1.199x SLOWER; ceil 1.303 vs 1.082 = 1.204x SLOWER;
+    round 1.444 vs 1.101 = 1.312x SLOWER
+  - Slower hardware kernels stay out of any default path. Faster
+    transcendental kernels also stay opt-in because their last-ULP differences
+    would change golden bits; zero drift wins, default benefit today is 0.
+- Gate `scripts/test_e10_4.sh`: PASS=6 FAIL=0 (probe build; 12 ULP bounds;
+  12 speed lines; zero drift goldens 124 + no shader/prebuilt/default math
+  diff; strict-f32 + no default import + fp rules; export PASS=34). Sabotage
+  changes PI2_0 in a temp copy -> probe rc=1 with 3 ULP_FAIL lines; gate rc=1.
+- Full battery: cargo test 474 lib + 195 bin pass (2 ignored); state 90/90 +
+  9/9; fp PASS; render ALL GREEN 26/26 (restored); freeze 124 zero drift;
+  export PASS=34 FAIL=0; vdg PASS=21 FAIL=1 known stale Turbo Rush pin
+  untouched. No three-strike event.
