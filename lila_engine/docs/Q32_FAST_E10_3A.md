@@ -1,8 +1,9 @@
 # Slice E10.3a — opt-in exact fast Q32.32 mul/div and constant-divisor magic
 
-Status: speed follow-up on `agent/E10.3a`; opt-in only. No default build, VM,
-AOT, compiler, rule, opcode, wire format, golden hash, or existing gate
-assertion changed. `q32_fast.zig` stays a standalone library for future IR
+Status: accepted and merged to `main` by fast-forward from `agent/E10.3a`
+(includes `92f285b` and `6277cb8`); opt-in only. No default build, VM, AOT,
+compiler, rule, opcode, wire format, golden hash, or existing gate assertion
+changed. `q32_fast.zig` stays a standalone library for future IR
 lowering; it is NOT wired into IR lowering or the default build. `q32.zig`
 `rawMul`/`rawDiv` keep their existing semantics.
 
@@ -134,6 +135,11 @@ fast 15.58-19.08 vs ref 16.84-18.69 (opt 13.29-16.63); scaled3 fast
 1.40-1.83 vs ref 5.21-6.88 (opt 4.04-5.27); scaled1 fast 0.28-0.33 vs ref
 0.63-0.79 (opt 0.28-0.34); raw3 fast 5.19-6.60 vs ref 5.45-6.90 (opt
 5.45-6.91).
+
+Div result as measured and accepted: the `div_q32` speed chase stops here.
+Small and full `div_q32` are at parity to a modest gain over the widening
+reference and remain behind the compiler-optimized baseline. No div speedup
+is claimed beyond the numbers above.
 
 Plainly: **`mul_q32` target is met** — limb hot path is about 0.64x the
 widening reference and the compiler-optimized branchless formula in the
