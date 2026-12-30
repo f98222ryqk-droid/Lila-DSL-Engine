@@ -44,7 +44,7 @@ if [ "${1:-}" = "--sabotage" ]; then
 import sys
 p = sys.argv[1]
 s = open(p).read()
-old = '    "math path: " + (fastmathActive ? "E10.4 fast kernels (sin/cos/tan/atan2/exp/log)" : "current path") + (fastmathRequested ? " (?fastmath=1)" : ""),'
+old = '    "math path: " + (fastmathActive ? "E10.4 fast kernels (" + fastmathLabel + ")" : "current path") + fastmathSuffix,'
 new = '    "math path: current path // SABOTAGE_E10_4B_DIAG_LANDED",'
 assert old in s, "sabotage target missing"
 open(p, "w").write(s.replace(old, new, 1))
