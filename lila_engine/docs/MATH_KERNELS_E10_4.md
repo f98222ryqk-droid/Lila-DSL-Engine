@@ -1,6 +1,6 @@
 # Slice E10.4 — pure-f32 math kernels
 
-Status: implemented on `agent/E10.4`; opt-in runtime module, not merged.
+Status: DONE; merged into `main` at `2a7fd11` (fast-forward from `8cff9a7`). The opt-in live-page runtime switch is slice E10.4b (`docs/MATH_KERNELS_E10_4B.md`); this document records the library slice.
 
 ## What is in the slice
 

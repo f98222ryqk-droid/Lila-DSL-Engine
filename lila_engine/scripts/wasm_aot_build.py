@@ -38,7 +38,7 @@ PROFILE_BASH = (
     "source scripts/engine_profiles.sh; load_profile custom; "
     "apply_override mem_mb=8; apply_override max_fns=512; "
     "apply_override max_instr=400000; apply_override max_pool=65535; "
-    "apply_override domjs_glreal=1; engine_write_config web_js runtime/src/engine_config.zig"
+    "apply_override domjs_glreal=1; "
 )
 INLINE_TARGETS = [
     "lila_f32_add", "lila_f32_sub", "lila_f32_mul", "lila_f32_div", "lila_f32_sqrt",
@@ -59,10 +59,17 @@ def sha_file(p: Path) -> str:
     return h.hexdigest()
 
 
-def cache_key(lilac: Path, zig: Path) -> str:
+def cache_key(lilac: Path, zig: Path, fastmath: bool = False, cart_lila: Path | None = None) -> str:
     h = hashlib.sha256()
+    h.update(("fastmath=1\n" if fastmath else "fastmath=0\n").encode())
+    cart_lila = cart_lila or CART_LILA
+    cart_libyte = cart_lila.with_suffix(".libyte") if cart_lila.is_relative_to(ROOT) else CART_LIBYTE
+    try:
+        h.update(("cart_lila=" + str(cart_lila.relative_to(ROOT)) + "\n").encode())
+    except ValueError:
+        h.update(("cart_lila=" + str(cart_lila) + "\n").encode())
     for p in [
-        Path(__file__).resolve(), CART_LILA, CART_LIBYTE, lilac, zig,
+        Path(__file__).resolve(), cart_lila, cart_libyte, lilac, zig,
         ROOT / "runtime/src/wasm_domjs_aot.zig",
         ROOT / "runtime/src/wasm_domjs.zig",
         ROOT / "runtime/src/lila_aot_wasm_entry.c",
@@ -314,6 +321,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
     ap.add_argument("--cart-out", default=None, help="also write the generated game.libyte here")
+    ap.add_argument("--fastmath", action="store_true", help="compile the runtime fastmath switch and link the E10.4 kernels")
+    ap.add_argument("--cart-lila", default="turbo_rush/turbo_rush_html.lila", help="cart .lila input for the AOT link (default: turbo_rush/turbo_rush_html.lila)")
     args = ap.parse_args()
     out = Path(args.out)
     if not out.is_absolute():
@@ -332,7 +341,12 @@ def main():
     if not zig.exists():
         raise SystemExit("error: zig not found at %s" % zig)
 
-    key = cache_key(lilac, zig)
+    cart_lila = Path(args.cart_lila)
+    if not cart_lila.is_absolute():
+        cart_lila = (ROOT / cart_lila).resolve()
+    if not cart_lila.exists():
+        raise SystemExit("error: cart-lila not found at %s" % cart_lila)
+    key = cache_key(lilac, zig, args.fastmath, cart_lila)
     cache = ROOT / "build" / "wasm_aot_cache" / key
     cached = cache / "lila_domjs_glreal_aot.wasm"
     if cached.exists():
@@ -352,7 +366,8 @@ def main():
     cfg_orig = work / "engine_config.orig.zig"
     shutil.copy(cfg, cfg_orig)
     try:
-        run(["bash", "-c", PROFILE_BASH], cwd=ROOT)
+        profile_bash = PROFILE_BASH + ("apply_override fastmath=1; " if args.fastmath else "") + "engine_write_config web_js runtime/src/engine_config.zig"
+        run(["bash", "-c", profile_bash], cwd=ROOT)
         # O1 dead-strip knobs: appended to the generated profile (the shared
         # engine_profiles.sh whitelist is left untouched). AOT glreal links one
         # cart, so only its 14 imported bridge helpers stay exported, and the
@@ -364,7 +379,7 @@ def main():
                     "pub const RENDER3D: bool = false;\n")
         gen_dir = work / "aot"
         gen_dir.mkdir()
-        run([str(lilac), "aot", "turbo_rush/turbo_rush_html.lila", "-o", str(gen_dir)], cwd=ROOT)
+        run([str(lilac), "aot", str(cart_lila), "-o", str(gen_dir)], cwd=ROOT)
         if not (gen_dir / "lila_aot.c").exists():
             raise SystemExit("error: lilac aot did not produce lila_aot.c in %s" % gen_dir)
         game = gen_dir / "game.libyte"
@@ -377,11 +392,12 @@ def main():
         # the older committed cart) uses the module's interpreter fallback
         # instead of jumping into code compiled for another bytecode layout.
         cart_bytes = game.read_bytes()
-        if cart_bytes != CART_LIBYTE.read_bytes():
+        committed_cart = cart_lila.with_suffix(".libyte")
+        if committed_cart.exists() and cart_bytes != committed_cart.read_bytes():
             print("note: AOT cart is the fresh compiler output (%d B, sha256 %s); "
-                  "committed turbo_rush_html.libyte differs (%d B)" % (
+                  "committed %s differs (%d B)" % (
                       len(cart_bytes), hashlib.sha256(cart_bytes).hexdigest()[:16],
-                      CART_LIBYTE.stat().st_size))
+                      committed_cart.relative_to(ROOT), committed_cart.stat().st_size))
         h = 0xcbf29ce484222325
         for b in cart_bytes:
             h ^= b

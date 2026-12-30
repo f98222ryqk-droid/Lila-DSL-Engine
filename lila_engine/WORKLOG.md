@@ -4948,3 +4948,72 @@ Supersedes the "v21 default" and export-failure notes above.
   9/9; fp PASS; render ALL GREEN 26/26 (restored); freeze 124 zero drift;
   export PASS=34 FAIL=0; vdg PASS=21 FAIL=1 known stale Turbo Rush pin
   untouched. No three-strike event.
+
+## Slice E10.4b — live-page ?fastmath=1 runtime switch (2026-12-30)
+
+- Branch `agent/E10.4b`, claimed row in `COORDINATION.md`; one atomic commit
+  includes the row, runtime/build/host changes, opt-in wasm artifacts, probes,
+  gate, docs and this worklog entry. E10.4 library was fast-forwarded into
+  `main` at `2a7fd11` and pushed; remote `main` confirmed the same hash.
+- Runtime switch: `FASTMATH` compile-time knob (default 0). Default builds link
+  no `math_kernels` code and expose no `lila_fastmath_*` exports. Opt-in builds
+  default the switch off; `lila_fastmath_set(1)` before `lila_init()` routes
+  only sin/cos/tan/atan2/exp/log to E10.4 kernels; every other math op stays
+  current. Trace stats record 6 rows x 10 u32 per-call old/new comparisons.
+- Host pages: `?fastmath=1` maps `lila_domjs_ssa.wasm` ->
+  `lila_domjs_ssa_fastmath.wasm` and `lila_domjs_glreal.wasm` ->
+  `lila_domjs_glreal_fastmath.wasm`; `?diag=1` shows `math path: current path`
+  or `math path: E10.4 fast kernels (sin/cos/tan/atan2/exp/log) (?fastmath=1)`
+  plus the loaded wasm. Both pages expose `__JS_HOST__.__JS_COMPARE__` stats
+  and trace hooks. `js_cart_ssa.html` also carries the A12.5 `?diag=1`/DPR/
+  context-loss hunks that were not on `main`.
+- Legacy fast AOT: building with default `turbo_rush/turbo_rush_html.lila`
+  produced a 540,906 B cart that did not match the page's
+  `web/turbo_rush_html.libyte` (543,042 B, AOT hash `0xe774075cc3b47f86`), so
+  the page ran the interpreter (`aot:false`). Added `--cart-lila` to
+  `scripts/wasm_aot_build.py` and built the fast AOT with
+  `--cart-lila web/turbo_rush_html.lila`; live legacy fast now has `aot:true`.
+- Wasm size off/on/delta: legacy glreal 6,511,042 / 6,556,149 / +45,107 B
+  (sha256 `38173c88...` on); SSA 7,878,613 / 7,957,827 / +79,214 B
+  (sha256 `3658a89b...` on). Old glreal `c37a9e3f...`, old SSA `e280539b...`,
+  pinned `lila.wasm` `dc634d66...` 1,179,195 B unchanged.
+- Off zero drift: goldens 124 zero drift; export PASS=34 FAIL=0; no shader,
+  runner, old Wasm, ffast/fmath64/fmathex/VM/AOT-bridge changes. Default state
+  hashes: SSA 360 `070D4B414C436A59`, 900 `2DF575A1895B7B1D`; legacy 360
+  `343C8CF38C1774B7`, 900 `B9BA31F19856C33D`. Final 900 pixel hashes: SSA
+  `0x56411A2D08A17887`, legacy `0xC42D2108A73510A8`.
+- On actual-cart 900-tick stats (calls / diff calls / max abs / max same-sign
+  ULP / sign flips; same order SSA then legacy):
+  - sin 7270 / 1591 / 1.1920929e-7 / 6710354 / 0; 10561 / 3560 /
+    1.1920929e-7 / 6710354 / 0.
+  - cos 5470 / 233 / 1.1920929e-7 / 239 / 4; 968 / 16 / 5.5636107e-8 /
+    46 / 4.
+  - tan 900 / 0 / 0 / 0 / 0; 900 / 1 / 1.1920929e-7 / 2 / 0.
+  - atan2 0 calls both; exp 1800 / 0 / 0 on SSA and 0 calls legacy; log 0
+    calls both. `atan2` (one ramp-landing call site) and `log` (no cart call
+    site) were not exercised by the scripted input; routing still exists.
+- Visual lockstep (`scripts/e10_4b_framediff.mjs`, 900 ticks every frame):
+  legacy 0/900 frames changed, final pixel-identical. SSA 202/900 frames
+  changed, 1,970 pixel-locations summed; first tick 340 (2 px, max delta 42);
+  last tick 852; worst frame tick 521 = 735/196,608 px (0.37384 %), max
+  channel delta 30/255, mean abs 0.001052/255, bbox `[137,67,412,327]`; worst
+  channel delta tick 549 = 3 px, 58/255, bbox `[164,97,251,184]`; final tick
+  899 pixel-identical on both routes. State hashes differ when on (SSA 900
+  `DB42BDC9BBDBC1D4`, legacy 900 `CF613E01109F9D60`) even where pixels match.
+- Gate `scripts/test_e10_4b.sh`: PASS=6 FAIL=0 (artifacts+exports+size;
+  zero drift; fp rules; export PASS=34; SSA both-modes; legacy both-modes).
+  `--sabotage` plants `SABOTAGE_E10_4B_DIAG_LANDED` in the SSA diag readout,
+  lands and appears in output (`live-diag old=true fast=false`, probe rc=3),
+  restores page, gate exits 1.
+- Full battery: cargo test 474 lib + 195 bin pass (2 ignored, required TMPDIR
+  inside workspace because shared /tmp names were owned by another chat);
+  state 90/90 + 9/9; fp PASS; render ALL GREEN 26/26 (restored); freeze 124
+  zero drift; export PASS=34 FAIL=0; vdg PASS=21 FAIL=1 known stale Turbo
+  Rush pin; e10_4b gate PASS=6 FAIL=0; sabotage rc=1. No three-strike event.
+- Deployed both pages from branch `agent/E10.4b` to Vercel `lila-web`
+  (production alias `https://lila-web-one.vercel.app`). See
+  `docs/MATH_KERNELS_E10_4B.md` for URLs, exact numbers and limits.
+- Honest limit: live checks ran in headless Chromium/SwiftShader (software
+  WebGL), not on Sanad's iPhone; no end-to-end FPS claim. The older
+  `test_e10_4.sh` no-`math_kernels`-import grep was left untouched per the
+  gate-freeze rule and now flags this deliberate opt-in conditional import.
