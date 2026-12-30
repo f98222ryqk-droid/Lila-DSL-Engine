@@ -646,6 +646,20 @@ fn dom_call_sig(name: &str) -> Option<(usize, &'static [usize], VT)> {
 
 pub(crate) fn check_builtin(name: &str, args: &[Expr], env: &[(String, VT)], f: &FnInfo, r: &CtxRefs) -> Result<VT, String> {
     match name {
+        _ if name.starts_with("host_") => {
+            let sig = crate::host_surface::lookup(name)
+                .ok_or_else(|| format!("line {}: {} is not a typed host intrinsic", crate::diag::cur_pos(), name))?;
+            if args.len() != sig.params.len() {
+                return Err(format!("line {}: {} takes {} arg(s), got {}", crate::diag::cur_pos(), name, sig.params.len(), args.len()));
+            }
+            for a in args {
+                let vt = expr_type(a, env, f, r)?;
+                if !matches!(vt, VT::Int | VT::Fixed | VT::F32 | VT::Bool) {
+                    return Err(format!("line {}: {} host argument must be f32/handle/str scalar, got {:?}", crate::diag::cur_pos(), name, vt));
+                }
+            }
+            Ok(if sig.ret == crate::host_surface::HT::V { VT::Fixed } else { VT::F32 })
+        }
         _ if name.starts_with("dom_") => {
             let (arity, arrs, ret) = dom_call_sig(name)
                 .ok_or_else(|| format!("line {}: {} is not a liblila_dom intrinsic", crate::diag::cur_pos(), name))?;

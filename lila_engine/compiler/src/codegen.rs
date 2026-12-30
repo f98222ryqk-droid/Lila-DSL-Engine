@@ -1567,6 +1567,10 @@ impl<'a> Gen<'a> {
                 Ok(())
             }
             Stmt::CallStmt(name, args) => {
+                if name.starts_with("host_") {
+                    self.gen_host_call(name, args, env, f, refs, false)?;
+                    return Ok(());
+                }
                 if name.starts_with("dom_") {
                     self.gen_dom_call(name, args, env, f, refs, false)?;
                     return Ok(());
@@ -2451,6 +2455,38 @@ impl<'a> Gen<'a> {
         Ok(())
     }
 
+    fn gen_host_call(&mut self, name: &str, args: &[Expr], env: &mut Env, f: &FnInfo, refs: &CtxRefs, want: bool) -> Result<VT, String> {
+        let sig = crate::host_surface::lookup(name)
+            .ok_or_else(|| crate::diag::internal(&format!("unknown host intrinsic {}", name)))?;
+        if args.len() != sig.params.len() {
+            return Err(format!("host intrinsic {} takes {} args, got {}", name, sig.params.len(), args.len()));
+        }
+        let state_id: i32 = *self.arrs.get(&(GLOBAL_ENT, "__dom_ro".to_string()))
+            .ok_or_else(|| crate::diag::internal("missing hidden __dom_ro array for host intrinsic"))? as i32;
+        let mut pushed = 0usize;
+        self.push_const(sig.op as i32);
+        pushed += 1;
+        if sig.op == 39 {
+            self.push_const(sig.sub as i32);
+            pushed += 1;
+        }
+        for a in args {
+            self.dom_arg_f32(a, env, f, refs)?;
+            pushed += 1;
+        }
+        while pushed < 6 {
+            self.push_const(0);
+            pushed += 1;
+        }
+        self.instrs.push(Instr::abc(OP_DOM_OP, 65, state_id, 0));
+        if sig.ret == crate::host_surface::HT::V {
+            self.instrs.push(Instr::new(OP_DROP));
+            return Ok(VT::Fixed);
+        }
+        let _ = want;
+        Ok(VT::F32)
+    }
+
     fn gen_dom_call(&mut self, name: &str, args: &[Expr], env: &mut Env, f: &FnInfo, refs: &CtxRefs, want: bool) -> Result<VT, String> {
         let (sel, ret_kind): (u8, u8) = match name {
             "dom_create_shader" => (0, 1),
@@ -3193,6 +3229,9 @@ impl<'a> Gen<'a> {
                 })
             }
             Expr::Call(name, args) => {
+                if name.starts_with("host_") {
+                    return self.gen_host_call(name, args, env, f, refs, true);
+                }
                 if name.starts_with("dom_") {
                     return self.gen_dom_call(name, args, env, f, refs, true);
                 }
@@ -5583,6 +5622,60 @@ pub fn gen_ssa(ctx: &Ctx, module: &crate::lila_ssa::Module) -> Result<Code, Stri
                         if !dst_void { g.reg_store_end(inst.dst); }
                     }
                     InstKind::Native { op, refs, args } => {
+                        if op.starts_with("host_") {
+                            let sig = crate::host_surface::lookup(op)
+                                .ok_or_else(|| format!("ssa codegen: unknown host intrinsic '{}' for fn '{}'", op, f.name))?;
+                            if !refs.is_empty() || args.len() != sig.params.len() {
+                                return Err(format!("ssa codegen: host intrinsic '{}' arity mismatch for fn '{}'", op, f.name));
+                            }
+                            let st_id = g.ctx.arrays.iter().position(|a| a.ent == GLOBAL_ENT && a.name == "__dom_ro")
+                                .ok_or_else(|| "ssa codegen: hidden __dom_ro array missing".to_string())? as i32;
+                            if !dst_void { g.reg_store_begin(inst.dst); }
+                            let mut pushed = 0usize;
+                            g.push_const(sig.op as i32);
+                            pushed += 1;
+                            if sig.op == 39 { g.push_const(sig.sub as i32); pushed += 1; }
+                            for a in args { g.reg_load(*a); pushed += 1; }
+                            while pushed < 6 { g.push_const(0); pushed += 1; }
+                            g.instrs.push(Instr::abc(OP_DOM_OP, 65, st_id, 0));
+                            if dst_void {
+                                g.instrs.push(Instr::new(OP_DROP));
+                            } else {
+                                g.reg_store_end(inst.dst);
+                            }
+                            continue;
+                        }
+                        // Scalar typed dom_* intrinsics emitted by the JS host lowering.
+                        if let Some((sel, rk)) = match op.as_str() {
+                            "dom_create_shader" => Some((0i32, 1u8)),
+                            "dom_shader_source" => Some((1, 0)),
+                            "dom_compile_shader" => Some((2, 0)),
+                            "dom_create_program" => Some((3, 1)),
+                            "dom_attach_shader" => Some((4, 0)),
+                            "dom_link_program" => Some((5, 0)),
+                            "dom_use_program" => Some((6, 0)),
+                            "dom_get_attrib_location" => Some((7, 1)),
+                            "dom_get_uniform_location" => Some((8, 1)),
+                            "dom_enable_vertex_attrib_array" => Some((9, 0)),
+                            "dom_vertex_attrib_pointer" => Some((10, 0)),
+                            "dom_uniform3f" => Some((12, 0)),
+                            "dom_uniform1f" => Some((14, 0)),
+                            "dom_clear_color" => Some((16, 0)),
+                            "dom_clear" => Some((17, 0)),
+                            "dom_viewport" => Some((19, 0)),
+                            "dom_draw_elements" => Some((20, 0)),
+                            "dom_create_buffer" => Some((22, 1)),
+                            "dom_bind_buffer" => Some((23, 0)),
+                            _ => None,
+                        } {
+                            let st_id = g.ctx.arrays.iter().position(|a| a.ent == GLOBAL_ENT && a.name == "__dom_state")
+                                .ok_or_else(|| "ssa codegen: hidden __dom_state array missing".to_string())? as i32;
+                            if !dst_void && rk != 0 { g.reg_store_begin(inst.dst); }
+                            for a in args { g.reg_load(*a); }
+                            g.instrs.push(Instr::abc(OP_DOM_OP, sel, st_id, 0));
+                            if !dst_void && rk != 0 { g.reg_store_end(inst.dst); }
+                            continue;
+                        }
                         match op.as_str() {
                             "arr_load" if refs.len() == 1 && args.len() == 1 => {
                                 if !dst_void { g.reg_store_begin(inst.dst); }

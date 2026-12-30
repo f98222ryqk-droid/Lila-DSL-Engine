@@ -14,7 +14,7 @@
 #![allow(dead_code)]
 
 mod lower;
-pub use lower::{extract_inline_script, lower_html_to_lila, lower_script_to_lila, LowerReport};
+pub use lower::{extract_inline_script, lower_html_to_lila, lower_script_to_lila, HostCallSite, LowerReport};
 
 use std::collections::BTreeMap;
 
@@ -442,14 +442,14 @@ enum Expr {
     Object(Vec<ObjProp>),
     Function { name: Option<String>, params: Vec<Pattern>, body: Vec<Stmt>, is_async: bool },
     Arrow { params: Vec<Pattern>, body: ArrowBody, is_async: bool },
-    Member { object: Box<Expr>, property: Box<Expr>, computed: bool },
-    Call { callee: Box<Expr>, args: Vec<CallArg> },
-    New { callee: Box<Expr>, args: Vec<CallArg> },
+    Member { object: Box<Expr>, property: Box<Expr>, computed: bool, line: u32 },
+    Call { callee: Box<Expr>, args: Vec<CallArg>, line: u32 },
+    New { callee: Box<Expr>, args: Vec<CallArg>, line: u32 },
     Unary { op: String, arg: Box<Expr> },
     Update { op: String, prefix: bool, arg: Box<Expr> },
     Binary { op: String, left: Box<Expr>, right: Box<Expr> },
     Logical { op: String, left: Box<Expr>, right: Box<Expr> },
-    Assign { op: String, left: AssignLeft, right: Box<Expr> },
+    Assign { op: String, left: AssignLeft, right: Box<Expr>, line: u32 },
     Cond { test: Box<Expr>, cons: Box<Expr>, alt: Box<Expr> },
     Await(Box<Expr>),
 }
@@ -1076,6 +1076,7 @@ impl Parser {
     }
 
     fn parse_assign(&mut self) -> Result<Expr, String> {
+        let assign_line = self.cur_line();
         // async arrows
         if self.is_ident("async") {
             if matches!(self.peek(1), JTok::Ident(_)) && matches!(self.peek(2), JTok::Punct("=>")) {
@@ -1111,6 +1112,7 @@ impl Parser {
                 op: "=".into(),
                 left: AssignLeft::Pattern(pat),
                 right: Box::new(rhs),
+                line: assign_line,
             });
         }
         let lhs = self.parse_cond()?;
@@ -1122,6 +1124,7 @@ impl Parser {
                 op,
                 left: AssignLeft::Expr(Box::new(lhs)),
                 right: Box::new(rhs),
+                line: assign_line,
             });
         }
         Ok(lhs)
@@ -1273,6 +1276,7 @@ impl Parser {
         let mut e = self.parse_primary()?;
         loop {
             if self.eat_punct(".") {
+                let member_line = self.cur_line();
                 let name = self.expect_ident("property name")?;
                 self.cnt("Identifier");
                 self.cnt("MemberExpression");
@@ -1280,10 +1284,12 @@ impl Parser {
                     object: Box::new(e),
                     property: Box::new(Expr::Ident(name)),
                     computed: false,
+                    line: member_line,
                 };
             } else if self.is_punct("?.") {
                 return Err(self.terr("OPTIONAL_CHAIN", "unsupported JavaScript construct: optional chaining"));
             } else if self.eat_punct("[") {
+                let member_line = self.cur_line();
                 let idx = self.parse_assign()?;
                 self.expect_punct("]")?;
                 self.cnt("MemberExpression");
@@ -1291,11 +1297,13 @@ impl Parser {
                     object: Box::new(e),
                     property: Box::new(idx),
                     computed: true,
+                    line: member_line,
                 };
             } else if self.is_punct("(") {
+                let call_line = self.cur_line();
                 let args = self.parse_call_args()?;
                 self.cnt("CallExpression");
-                e = Expr::Call { callee: Box::new(e), args };
+                e = Expr::Call { callee: Box::new(e), args, line: call_line };
             } else if self.eat_punct("++") || self.eat_punct("--") {
                 let op = match self.toks.get(self.pos.saturating_sub(1)).map(|t| &t.tok) {
                     Some(JTok::Punct(p)) => (*p).to_string(),
@@ -1333,6 +1341,7 @@ impl Parser {
     }
 
     fn parse_new(&mut self) -> Result<Expr, String> {
+        let new_line = self.prev_line();
         self.cnt("NewExpression");
         let mut callee = if matches!(self.cur(), JTok::Punct("(")) {
             return Err(self.terr("NEW_CALLEE", "unsupported JavaScript construct: parenthesized new callee"));
@@ -1350,6 +1359,7 @@ impl Parser {
                     object: Box::new(callee),
                     property: Box::new(Expr::Ident(p)),
                     computed: false,
+                    line: self.prev_line(),
                 };
             } else if self.eat_punct("[") {
                 let idx = self.parse_assign()?;
@@ -1359,13 +1369,14 @@ impl Parser {
                     object: Box::new(callee),
                     property: Box::new(idx),
                     computed: true,
+                    line: self.prev_line(),
                 };
             } else {
                 break;
             }
         }
         let args = if self.is_punct("(") { self.parse_call_args()? } else { Vec::new() };
-        Ok(Expr::New { callee: Box::new(callee), args })
+        Ok(Expr::New { callee: Box::new(callee), args, line: new_line })
     }
 
     fn parse_function_expr(&mut self, is_async: bool) -> Result<Expr, String> {

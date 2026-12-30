@@ -6073,6 +6073,135 @@ fn compositeOverlay() void {
 var dbg_last_strid: u32 = 0;
 fn domDebug() u32 { return rd(H_DOMN); }
 
+// A12.3: typed host-surface op window (op >= 64). Each op number matches the
+// fixed signature table in compiler/src/host_surface.rs. Existing selectors
+// 0..63 stay untouched; this window only adds typed host intrinsics emitted by
+// the JS lowering (f32 numbers, deterministic handles, no f64).
+fn hostTyped(op: u32, args: []const i32) u32 {
+    const a0: u32 = @bitCast(args[1]);
+    const a1: u32 = @bitCast(args[2]);
+    const a2v: u32 = @bitCast(args[3]);
+    return switch (op) {
+        // WebGL methods / enum constants (existing dom_gl bridge handles the
+        // old selector path; these keep the typed window declared).
+        64, 65, 66, 67, 69, 70, 71, 72, 73 => 0,
+        68 => V_UNDEF,
+        74 => fb(@floatFromInt(0x8B81)),
+        75 => fb(@floatFromInt(0x8B82)),
+        76 => fb(@floatFromInt(0x8B31)),
+        77 => fb(@floatFromInt(0x8B30)),
+        78 => fb(@floatFromInt(0x8892)),
+        79 => fb(@floatFromInt(0x8893)),
+        80 => fb(@floatFromInt(0x88E4)),
+        81 => fb(@floatFromInt(5126)),
+        82 => fb(@floatFromInt(5123)),
+        83 => fb(@floatFromInt(4)),
+        84 => fb(@floatFromInt(16384)),
+        85 => fb(@floatFromInt(256)),
+        86 => fb(@floatFromInt(2929)),
+        87 => fb(@floatFromInt(2884)),
+        // document / window
+        88 => blk: { const idh = newStrFromVal(a0); const found = domFindById(idh); if (found != V_NULL) break :blk found; const h = newDom(newStrBytes("div"), idh); domRegisterId(idh, h); break :blk h; },
+        89 => newDom(newStrFromVal(a0), V_UNDEF),
+        90 => blk: { const res = newArray(); collectQuery(res, newStrFromVal(a0), false); break :blk res; },
+        91 => V_UNDEF,
+        92 => rd(H_DOM_ROOT),
+        93 => if (rd(H_NOW) != 0) V_FALSE else V_FALSE,
+        94 => fb(0.0),
+        95, 96 => newPlain(),
+        97 => V_UNDEF,
+        // localStorage
+        98 => blk: { const st = rd(H_STORAGE); if (getPropHead(rd(hIdx(st) + 2), newStrFromVal(a0))) |v| break :blk v; break :blk V_UNDEF; },
+        99 => blk: { setPropRaw(rd(H_STORAGE), newStrFromVal(a0), newStrFromVal(a1)); break :blk V_UNDEF; },
+        100 => blk: {
+            const st = rd(H_STORAGE);
+            const kh = newStrFromVal(a0);
+            var p = rd(hIdx(st) + 2); var prev: u32 = 0; var guard: u32 = 0;
+            while (p != 0 and guard < 256) : (guard += 1) {
+                if (strEq(rd(p + 1), kh)) {
+                    if (prev == 0) setField(st, 2, rd(p)) else wr(prev, rd(p));
+                    break;
+                }
+                prev = p; p = rd(p);
+            }
+            break :blk V_UNDEF;
+        },
+        // canvas / timers
+        101 => newPlain(),
+        102, 103, 104, 105 => fb(0.0),
+        106 => blk: { _ = arrPush(rd(H_RAFN), a0); break :blk a0; },
+        107 => blk: { _ = arrPush(rd(H_TIMERS), a0); break :blk a0; },
+        // DOM element
+        108 => V_UNDEF,
+        109, 110 => a0,
+        111, 112, 113, 114 => V_UNDEF,
+        115 => a0,
+        116 => blk: { if (kindOf(a0) == K_DOM) { var b: [64]u8 = undefined; domAddClass(a0, toBuf(newStrFromVal(a1), &b), true); } break :blk V_UNDEF; },
+        117 => blk: { if (kindOf(a0) == K_DOM) { var b: [64]u8 = undefined; domAddClass(a0, toBuf(newStrFromVal(a1), &b), false); } break :blk V_UNDEF; },
+        118 => blk: { if (kindOf(a0) == K_DOM) { var b: [64]u8 = undefined; domAddClass(a0, toBuf(newStrFromVal(a1), &b), truthy(a2v)); } break :blk V_UNDEF; },
+        119 => fb(0.0),
+        120 => a0,
+        121 => blk: { if (kindOf(a0) == K_DOM) setPropRaw(a0, newStrFromVal(a1), a2v); break :blk V_UNDEF; },
+        122 => blk: { if (kindOf(a0) == K_DOM) domSetText(a0, a1); break :blk V_UNDEF; },
+        123 => if (kindOf(a0) == K_DOM) getPropC(a0, "textContent") else V_UNDEF,
+        124 => blk: { if (kindOf(a0) == K_DOM) setPropRaw(a0, newStrBytes("innerHTML"), a1); break :blk V_UNDEF; },
+        125 => if (kindOf(a0) == K_DOM) getPropC(a0, "innerHTML") else V_UNDEF,
+        126 => if (kindOf(a0) == K_DOM) getPropC(a0, "value") else V_UNDEF,
+        127 => blk: { if (kindOf(a0) == K_DOM) setPropRaw(a0, newStrBytes("value"), a1); break :blk V_UNDEF; },
+        128, 130 => if (kindOf(a0) == K_DOM) getPropC(a0, "width") else fb(0.0),
+        129 => blk: { if (kindOf(a0) == K_DOM) setPropRaw(a0, newStrBytes("width"), a1); break :blk V_UNDEF; },
+        131 => blk: { if (kindOf(a0) == K_DOM) setPropRaw(a0, newStrBytes("height"), a1); break :blk V_UNDEF; },
+        132 => if (kindOf(a0) == K_DOM) getPropC(a0, "hidden") else fb(0.0),
+        133 => blk: { if (kindOf(a0) == K_DOM) setPropRaw(a0, newStrBytes("hidden"), a1); break :blk V_UNDEF; },
+        134 => if (kindOf(a0) == K_DOM) getPropC(a0, "children") else V_UNDEF,
+        135 => if (kindOf(a0) == K_DOM) getPropC(a0, "id") else V_UNDEF,
+        136 => blk: { if (kindOf(a0) == K_DOM) setPropRaw(a0, newStrBytes("id"), a1); break :blk V_UNDEF; },
+        137 => blk: { if (kindOf(a0) == K_DOM) setPropRaw(a0, newStrBytes("href"), a1); break :blk V_UNDEF; },
+        138 => blk: { if (kindOf(a0) == K_DOM) setPropRaw(a0, newStrBytes("download"), a1); break :blk V_UNDEF; },
+        139 => if (kindOf(a0) == K_DOM) getPropC(a0, "files") else V_UNDEF,
+        140 => blk: { if (kindOf(a0) == K_DOM) setPropRaw(a0, newStrBytes("className"), a1); break :blk V_UNDEF; },
+        141 => blk: { if (kindOf(a0) == K_DOM) setPropRaw(a0, newStrBytes("title"), a1); break :blk V_UNDEF; },
+        142 => blk: { if (kindOf(a0) == K_DOM) setPropRaw(a0, newStrBytes("type"), a1); break :blk V_UNDEF; },
+        143 => blk: { if (kindOf(a0) == K_DOM) setPropRaw(a0, newStrBytes("placeholder"), a1); break :blk V_UNDEF; },
+        144 => V_UNDEF,
+        // event objects
+        145, 146, 147, 148, 151 => fb(0.0),
+        149, 150, 152, 153 => V_UNDEF,
+        154, 155 => if (kindOf(a0) == K_OBJ) getPropC(a0, "target") else V_UNDEF,
+        156, 157 => V_UNDEF,
+        // WebAudio
+        158, 159, 160, 161, 162, 163 => newPlain(),
+        164 => V_UNDEF,
+        165, 167 => fb(0.0),
+        166 => newPlain(),
+        168 => newStrBytes("running"),
+        169 => if (kindOf(a0) == K_OBJ) getPropC(a0, "type") else V_UNDEF,
+        170 => blk: { if (kindOf(a0) == K_OBJ) setPropRaw(a0, newStrBytes("type"), a1); break :blk V_UNDEF; },
+        171 => if (kindOf(a0) == K_OBJ) getPropC(a0, "buffer") else V_UNDEF,
+        172 => blk: { if (kindOf(a0) == K_OBJ) setPropRaw(a0, newStrBytes("buffer"), a1); break :blk V_UNDEF; },
+        173, 174, 175 => V_UNDEF,
+        176 => blk: { const p = newPlain(); setPropC(p, "value", fb(0.0)); break :blk p; },
+        177 => blk: { const p = newPlain(); setPropC(p, "value", fb(0.0)); break :blk p; },
+        178 => fb(0.0),
+        179, 180, 181, 182, 183 => V_UNDEF,
+        184 => newArray(),
+        // files / blob / URL / clipboard / console
+        185 => newPlain(),
+        186, 187 => V_UNDEF,
+        188 => V_UNDEF,
+        189 => newStrBytes(""),
+        190 => newPlain(),
+        191 => newStrBytes("blob:typed"),
+        192 => V_UNDEF,
+        193 => V_UNDEF,
+        // remaining typed math
+        194 => blk: { const x = bf(a0); const y = bf(a1); const z = bf(a2v); break :blk fb(@sqrt(x * x + y * y + z * z)); },
+        195 => fb(3.1415927),
+        196 => fb(0.70710677),
+        else => blk: { setErr(9, op); break :blk V_UNDEF; },
+    };
+}
+
 var dbg_calls: u64 = 0;
 pub fn exec(sel: u8, sid: u32, extra: u8, args: []const i32) i32 {
     _ = extra;
@@ -6158,7 +6287,7 @@ pub fn exec(sel: u8, sid: u32, extra: u8, args: []const i32) i32 {
         57 => blk: { compositeOverlay(); break :blk V_UNDEF; },
         58 => fb(@floatFromInt(domDebug())),
         63 => fb(@floatFromInt(hudTextCount())),
-        else => blk: { setErr(9, op); break :blk V_UNDEF; },
+        else => blk: { if (op >= 64) break :blk hostTyped(op, args); setErr(9, op); break :blk V_UNDEF; },
     };
     return @bitCast(ret);
 }

@@ -1154,6 +1154,23 @@ pub fn verify(m: &Module) -> Result<VerifyReport, Vec<Diag>> {
                         }
                     }
                     InstKind::Native { op, refs, args } => {
+                        if op.starts_with("host_") {
+                            let sig = match crate::host_surface::lookup(op) {
+                                Some(s) => s,
+                                None => { push(err(E_UNKNOWN_BUILTIN, format!("unknown host intrinsic '{}'", op))); continue; }
+                            };
+                            if !refs.is_empty() || args.len() != sig.params.len() {
+                                push(err(E_TYPE, format!("host intrinsic '{}' has {} refs and {} args (want 0 refs and {} args)", op, refs.len(), args.len(), sig.params.len())));
+                            }
+                            let want = match sig.ret {
+                                crate::host_surface::HT::V => SsaTy::Void,
+                                _ => SsaTy::F32,
+                            };
+                            if inst.ty != want {
+                                push(err(E_TYPE, format!("host intrinsic '{}' defines {}, want {}", op, inst.ty.name(), want.name())));
+                            }
+                            continue;
+                        }
                         if op.starts_with("dom_") {
                             let (arity, arrs, rk) = match dom_sig(op) {
                                 Some(x) => x,
@@ -2552,6 +2569,12 @@ fn expr_ty(
                 }
                 _ => {}
             }
+            if name.starts_with("host_") {
+                let sig = crate::host_surface::lookup(name).ok_or_else(|| format!("LILA-SSA lower: unknown host intrinsic '{}'", name))?;
+                if args.len() != sig.params.len() { return Err(format!("LILA-SSA lower: {} takes {} args", name, sig.params.len())); }
+                for a in args.iter() { let _ = expr_ty(sym, a, locals)?; }
+                return Ok(match sig.ret { crate::host_surface::HT::V => SsaTy::Void, _ => SsaTy::F32 });
+            }
             if name.starts_with("dom_") {
                 let (arity, arrs, rk) = dom_sig(name).ok_or_else(|| format!("LILA-SSA lower: unknown DOM op '{}'", name))?;
                 if args.len() != arity { return Err(format!("LILA-SSA lower: {} takes {} args", name, arity)); }
@@ -3138,6 +3161,15 @@ impl<'a> Lower<'a> {
                     }
                     let dst = b.emit(sig.ret, InstKind::Call { fn_idx: fi as u32, args: regs })?;
                     return Ok((dst, sig.ret, None));
+                }
+                if name.starts_with("host_") {
+                    let sig = crate::host_surface::lookup(name).ok_or_else(|| format!("LILA-SSA lower: unknown host intrinsic '{}'", name))?;
+                    if args.len() != sig.params.len() { return Err(format!("LILA-SSA lower: {} takes {} args", name, sig.params.len())); }
+                    let mut regs = Vec::new();
+                    for a in args { regs.push(self.native_arg(b, env, a)?); }
+                    let rty = match sig.ret { crate::host_surface::HT::V => return Err(format!("LILA-SSA lower: void host intrinsic '{}' used as a value", name)), _ => SsaTy::F32 };
+                    let dst = b.emit(rty, InstKind::Native { op: name.to_string(), refs: vec![], args: regs })?;
+                    return Ok((dst, rty, None));
                 }
                 if name.starts_with("dom_") {
                     let (dst, ty) = self.lower_dom_call(b, env, name, args)?;
@@ -3782,6 +3814,15 @@ impl<'a> Lower<'a> {
                 Ok(true)
             }
             Stmt::CallStmt(name, args) => {
+                if name.starts_with("host_") {
+                    let sig = crate::host_surface::lookup(name).ok_or_else(|| format!("LILA-SSA lower: unknown host intrinsic '{}'", name))?;
+                    if args.len() != sig.params.len() { return Err(format!("LILA-SSA lower: {} takes {} args", name, sig.params.len())); }
+                    let mut regs = Vec::new();
+                    for a in args { regs.push(self.native_arg(b, env, a)?); }
+                    let rty = match sig.ret { crate::host_surface::HT::V => SsaTy::Void, _ => SsaTy::F32 };
+                    b.emit(rty, InstKind::Native { op: name.to_string(), refs: vec![], args: regs })?;
+                    return Ok(true);
+                }
                 if name.starts_with("dom_") {
                     let _ = self.lower_dom_call(b, env, name, args)?;
                     return Ok(true);

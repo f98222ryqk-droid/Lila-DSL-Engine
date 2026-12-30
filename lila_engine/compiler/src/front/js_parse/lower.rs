@@ -14,6 +14,7 @@
 //! AST node it returns `E_JS_LOWER_*`.
 
 use super::*;
+use crate::host_surface::HT;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 const HANDLE_BASE: f32 = 10_000_000.0;
@@ -31,6 +32,23 @@ pub struct LowerReport {
     pub ssa_blocks: usize,
     pub ssa_insts: usize,
     pub ssa_f64_ops: usize,
+    pub host_calls: Vec<HostCallSite>,
+}
+
+#[derive(Debug, Clone)]
+pub struct HostCallSite {
+    pub intrinsic: String,
+    pub signature: String,
+    pub line: u32,
+    pub call: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum HK {
+    Document, Window, Storage, Performance, Math, WebGL, Canvas, Dom, DomList,
+    ClassList, Style, Event, AudioContext, AudioCtor, AudioNode, AudioParam,
+    AudioBuffer, FileReader, File, FileList, Blob, Clipboard, Console, Url,
+    GlObj, Other,
 }
 
 fn str_id(s: &str) -> f32 {
@@ -110,6 +128,223 @@ fn prop_key_name(k: &PropKey) -> String {
     }
 }
 
+fn static_ident_name(e: &Expr) -> Option<String> {
+    match e {
+        Expr::Ident(s) => Some(s.clone()),
+        _ => None,
+    }
+}
+
+fn add_var_kind(kinds: &mut HashMap<String, HK>, name: &str, k: HK) {
+    match kinds.get(name) {
+        Some(old) if *old != k => { kinds.insert(name.to_string(), HK::Other); }
+        Some(_) => {}
+        None => { kinds.insert(name.to_string(), k); }
+    }
+}
+
+fn static_root_kind(name: &str) -> Option<HK> {
+    match name {
+        "document" => Some(HK::Document),
+        "window" => Some(HK::Window),
+        "localStorage" => Some(HK::Storage),
+        "performance" => Some(HK::Performance),
+        "Math" => Some(HK::Math),
+        "gl" | "glCtx" => Some(HK::WebGL),
+        "canvas" => Some(HK::Canvas),
+        "URL" => Some(HK::Url),
+        "navigator" => Some(HK::Clipboard),
+        "console" => Some(HK::Console),
+        "Ctor" => Some(HK::AudioCtor),
+        _ => None,
+    }
+}
+
+fn infer_kind_expr(e: &Expr, kinds: &HashMap<String, HK>) -> Option<HK> {
+    match e {
+        Expr::Ident(n) => static_root_kind(n).or_else(|| kinds.get(n).copied()),
+        Expr::New { callee, .. } => match &**callee {
+            Expr::Ident(n) => match n.as_str() {
+                "Ctor" | "AudioContext" | "webkitAudioContext" => Some(HK::AudioContext),
+                "FileReader" => Some(HK::FileReader),
+                "Blob" => Some(HK::Blob),
+                "Float32Array" | "Uint32Array" | "Uint16Array" | "Uint8Array" | "Error" | "Map" | "Set" => Some(HK::Other),
+                _ => None,
+            },
+            _ => None,
+        },
+        Expr::Call { callee, .. } => match &**callee {
+            Expr::Ident(n) if n == "$" => Some(HK::Dom),
+            Expr::Member { property, computed: false, .. } => {
+                let p = static_ident_name(property)?;
+                match p.as_str() {
+                    "createElement" | "getElementById" | "querySelector" | "closest" => Some(HK::Dom),
+                    "querySelectorAll" => Some(HK::DomList),
+                    "getContext" => Some(HK::WebGL),
+                    "createGain" | "createOscillator" | "createBiquadFilter" | "createBufferSource" => Some(HK::AudioNode),
+                    "createBuffer" => Some(HK::AudioBuffer),
+                    "createShader" | "createProgram" | "getAttribLocation" | "getUniformLocation" => Some(HK::GlObj),
+                    "getChannelData" | "createObjectURL" | "writeText" => Some(HK::Other),
+                    _ => None,
+                }
+            }
+            _ => None,
+        },
+        Expr::Member { object, property, computed: false, .. } => {
+            let p = static_ident_name(property)?;
+            let base = infer_kind_expr(object, kinds);
+            match p.as_str() {
+                "style" => Some(HK::Style),
+                "classList" => Some(HK::ClassList),
+                "gain" | "frequency" => Some(HK::AudioParam),
+                "files" => Some(HK::FileList),
+                "clipboard" => Some(HK::Clipboard),
+                "destination" => Some(HK::AudioNode),
+                "body" if base == Some(HK::Document) => Some(HK::Dom),
+                "target" if base == Some(HK::Event) => Some(HK::Dom),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn expr_mentions_prop(e: &Expr, want: &str) -> bool {
+    match e {
+        Expr::Member { object, property, computed: false, .. } => {
+            static_ident_name(property).as_deref() == Some(want) || expr_mentions_prop(object, want)
+        }
+        Expr::Call { callee, .. } => expr_mentions_prop(callee, want),
+        _ => false,
+    }
+}
+
+fn mark_cb_param(cb: &Expr, k: HK, kinds: &mut HashMap<String, HK>, events: &mut BTreeSet<String>) {
+    let params = match cb {
+        Expr::Arrow { params, .. } | Expr::Function { params, .. } => params,
+        _ => return,
+    };
+    if let Some(Pattern::Ident(n)) = params.get(0) {
+        if k == HK::Event { events.insert(n.clone()); }
+        add_var_kind(kinds, n, k);
+    }
+}
+
+fn scan_expr_kinds(e: &Expr, kinds: &mut HashMap<String, HK>, events: &mut BTreeSet<String>) {
+    match e {
+        Expr::Member { object, property, .. } => {
+            scan_expr_kinds(object, kinds, events);
+            scan_expr_kinds(property, kinds, events);
+        }
+        Expr::Call { callee, args, .. } | Expr::New { callee, args, .. } => {
+            scan_expr_kinds(callee, kinds, events);
+            for a in args {
+                let x = match a { CallArg::Item(x) | CallArg::Spread(x) => x };
+                scan_expr_kinds(x, kinds, events);
+            }
+            if let Expr::Member { object, property, computed: false, .. } = &**callee {
+                if let Some(p) = static_ident_name(property) {
+                    if p == "addEventListener" {
+                        if let Some(CallArg::Item(cb)) = args.last() {
+                            mark_cb_param(cb, HK::Event, kinds, events);
+                        }
+                    } else if p == "forEach" {
+                        let dom_like = expr_mentions_prop(object, "querySelectorAll")
+                            || expr_mentions_prop(object, "children")
+                            || infer_kind_expr(object, kinds) == Some(HK::DomList);
+                        if dom_like {
+                            if let Some(CallArg::Item(cb)) = args.last() {
+                                mark_cb_param(cb, HK::Dom, kinds, events);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Expr::Array(items) => for it in items {
+            match it { ArrayItem::Item(x) | ArrayItem::Spread(x) => scan_expr_kinds(x, kinds, events), ArrayItem::Hole => {} }
+        },
+        Expr::Object(props) => for p in props {
+            if let Some(v) = &p.value { scan_expr_kinds(v, kinds, events); }
+        },
+        Expr::Function { body, .. } => for s in body { scan_stmt_kinds(s, kinds, events); },
+        Expr::Arrow { body, .. } => match body {
+            ArrowBody::Block(b) => for s in b { scan_stmt_kinds(s, kinds, events); },
+            ArrowBody::Expr(x) => scan_expr_kinds(x, kinds, events),
+        },
+        Expr::Unary { arg, .. } | Expr::Update { arg, .. } | Expr::Await(arg) => scan_expr_kinds(arg, kinds, events),
+        Expr::Binary { left, right, .. } | Expr::Logical { left, right, .. } => {
+            scan_expr_kinds(left, kinds, events);
+            scan_expr_kinds(right, kinds, events);
+        }
+        Expr::Assign { left, right, .. } => {
+            match left {
+                AssignLeft::Expr(t) => scan_expr_kinds(t, kinds, events),
+                AssignLeft::Pattern(_) => {}
+            }
+            scan_expr_kinds(right, kinds, events);
+            if let AssignLeft::Expr(t) = left {
+                if let Expr::Ident(n) = &**t {
+                    if let Some(k) = infer_kind_expr(right, kinds) { add_var_kind(kinds, n, k); }
+                }
+            }
+        }
+        Expr::Cond { test, cons, alt } => {
+            scan_expr_kinds(test, kinds, events);
+            scan_expr_kinds(cons, kinds, events);
+            scan_expr_kinds(alt, kinds, events);
+        }
+        _ => {}
+    }
+}
+
+fn scan_stmt_kinds(s: &Stmt, kinds: &mut HashMap<String, HK>, events: &mut BTreeSet<String>) {
+    match s {
+        Stmt::FunctionDecl { body, .. } => for x in body { scan_stmt_kinds(x, kinds, events); },
+        Stmt::VarDecl { decls, .. } => for (p, init) in decls {
+            if let Some(e) = init {
+                scan_expr_kinds(e, kinds, events);
+                if let Pattern::Ident(n) = p {
+                    if let Some(k) = infer_kind_expr(e, kinds) { add_var_kind(kinds, n, k); }
+                }
+            }
+        },
+        Stmt::Expr(e) | Stmt::Throw(e) => scan_expr_kinds(e, kinds, events),
+        Stmt::Block(b) => for x in b { scan_stmt_kinds(x, kinds, events); },
+        Stmt::If { test, cons, alt } => {
+            scan_expr_kinds(test, kinds, events);
+            scan_stmt_kinds(cons, kinds, events);
+            if let Some(a) = alt { scan_stmt_kinds(a, kinds, events); }
+        }
+        Stmt::Return(Some(e)) => scan_expr_kinds(e, kinds, events),
+        Stmt::While { test, body } => { scan_expr_kinds(test, kinds, events); scan_stmt_kinds(body, kinds, events); }
+        Stmt::DoWhile { body, test } => { scan_stmt_kinds(body, kinds, events); scan_expr_kinds(test, kinds, events); }
+        Stmt::For { init, test, update, body } => {
+            if let Some(i) = init { scan_stmt_kinds(i, kinds, events); }
+            if let Some(t) = test { scan_expr_kinds(t, kinds, events); }
+            if let Some(u) = update { scan_expr_kinds(u, kinds, events); }
+            scan_stmt_kinds(body, kinds, events);
+        }
+        Stmt::ForOf { left, right, body } => {
+            scan_expr_kinds(right, kinds, events);
+            scan_stmt_kinds(left, kinds, events);
+            scan_stmt_kinds(body, kinds, events);
+        }
+        Stmt::Try { block, handler, finalizer } => {
+            for x in block { scan_stmt_kinds(x, kinds, events); }
+            if let Some(h) = handler { for x in &h.body { scan_stmt_kinds(x, kinds, events); } }
+            if let Some(f) = finalizer { for x in f { scan_stmt_kinds(x, kinds, events); } }
+        }
+        _ => {}
+    }
+}
+
+fn scan_host_kinds(prog: &JsProgram, kinds: &mut HashMap<String, HK>, events: &mut BTreeSet<String>) {
+    for _ in 0..4 {
+        for s in &prog.body { scan_stmt_kinds(s, kinds, events); }
+    }
+}
+
 #[derive(Clone)]
 struct FnScope {
     vars: HashMap<String, u32>,
@@ -146,7 +381,9 @@ struct Lowerer {
     loops: Vec<LoopCtx>,
     max_call_args: usize,
     in_main: bool,
-    // body refs for top-level functions so they can be compiled after ids assigned
+    host_calls: Vec<HostCallSite>,
+    var_kinds: HashMap<String, HK>,
+    event_vars: BTreeSet<String>,
 }
 
 // We cannot store cloned AST nodes easily for every type; top-level function
@@ -175,6 +412,9 @@ impl Lowerer {
             loops: Vec::new(),
             max_call_args: 12,
             in_main: false,
+            host_calls: Vec::new(),
+            var_kinds: HashMap::new(),
+            event_vars: BTreeSet::new(),
         }
     }
 
@@ -864,7 +1104,7 @@ impl Lowerer {
         Ok(())
     }
 
-    fn is_math_base(&mut self, e: &Expr) -> bool {
+    fn is_math_base(&self, e: &Expr) -> bool {
         if let Expr::Ident(n) = e {
             if n == "Math" {
                 // shadowed by a local?
@@ -882,6 +1122,725 @@ impl Lowerer {
         match e {
             Expr::Ident(s) => Some(s.clone()),
             _ => None,
+        }
+    }
+
+    fn expr_kind(&self, e: &Expr) -> Option<HK> {
+        if let Expr::Ident(n) = e {
+            if self.event_vars.contains(n) {
+                return Some(HK::Event);
+            }
+        }
+        infer_kind_expr(e, &self.var_kinds)
+    }
+
+    fn infer_ht(&self, e: &Expr) -> Option<HT> {
+        match e {
+            Expr::Lit(Lit::Str(_)) => Some(HT::S),
+            Expr::Lit(Lit::Num(_)) | Expr::Lit(Lit::Bool(_)) | Expr::Lit(Lit::Null) => Some(HT::F),
+            Expr::Template(_) => Some(HT::S),
+            Expr::Regex(_, _) => Some(HT::S),
+            Expr::Function { .. } | Expr::Arrow { .. } | Expr::Object(_) | Expr::Array(_) | Expr::New { .. } => Some(HT::H),
+            Expr::Ident(_) => None,
+            Expr::Unary { op, arg } => match op.as_str() {
+                "typeof" => Some(HT::S),
+                "!" | "-" | "+" | "~" => Some(HT::F),
+                _ => self.infer_ht(arg),
+            },
+            Expr::Binary { op, left, right } => {
+                if matches!(op.as_str(), "==" | "!=" | "===" | "!==" | "<" | ">" | "<=" | ">=") {
+                    Some(HT::F)
+                } else if op == "+" && (self.infer_ht(left) == Some(HT::S) || self.infer_ht(right) == Some(HT::S)) {
+                    Some(HT::S)
+                } else {
+                    Some(HT::F)
+                }
+            }
+            Expr::Logical { left, right, .. } => self.infer_ht(left).or_else(|| self.infer_ht(right)),
+            Expr::Cond { cons, alt, .. } => match (self.infer_ht(cons), self.infer_ht(alt)) {
+                (Some(a), Some(b)) if a == b => Some(a),
+                _ => None,
+            },
+            Expr::Await(inner) => self.infer_ht(inner),
+            Expr::Assign { right, .. } => self.infer_ht(right),
+            Expr::Member { object, property, computed: false, .. } => {
+                let p = static_ident_name(property)?;
+                if self.is_math_base(object) {
+                    return match p.as_str() { "random" => Some(HT::H), _ => Some(HT::F) };
+                }
+                match p.as_str() {
+                    "textContent" | "innerHTML" | "value" | "result" | "name" | "key" | "code"
+                    | "pointerType" | "type" | "state" | "className" | "placeholder" => Some(HT::S),
+                    "target" | "dataTransfer" | "style" | "classList" | "files" | "children"
+                    | "gain" | "frequency" | "destination" | "buffer" | "body"
+                    | "AudioContext" | "webkitAudioContext" => Some(HT::H),
+                    "width" | "height" | "hidden" | "pointerId" | "clientX" | "clientY"
+                    | "deltaY" | "button" => Some(HT::F),
+                    _ => {
+                        if self.expr_kind(object) == Some(HK::WebGL) {
+                            Some(HT::F)
+                        } else {
+                            None
+                        }
+                    }
+                }
+            }
+            Expr::Call { callee, .. } => match &**callee {
+                Expr::Ident(n) => match n.as_str() {
+                    "$" | "requestAnimationFrame" | "setTimeout" => Some(HT::H),
+                    "String" | "Boolean" => Some(HT::S),
+                    "Number" | "parseInt" | "parseFloat" | "isNaN" | "rnd" => Some(HT::F),
+                    _ => None,
+                },
+                Expr::Member { object, property, computed: false, .. } => {
+                    let p = static_ident_name(property)?;
+                    if self.is_math_base(object) { return Some(HT::F); }
+                    match p.as_str() {
+                        "getItem" | "stringify" | "toFixed" | "trim" | "toUpperCase" | "toLowerCase"
+                        | "join" | "replace" | "slice" | "getShaderInfoLog" | "getProgramInfoLog" | "createObjectURL" => Some(HT::S),
+                        "now" | "getShaderParameter" | "getProgramParameter" | "getWidth" => Some(HT::F),
+                        "createElement" | "getElementById" | "querySelector" | "querySelectorAll"
+                        | "closest" | "createGain" | "createOscillator" | "createBiquadFilter"
+                        | "createBuffer" | "createBufferSource" | "getChannelData" | "createShader"
+                        | "createProgram" | "getUniformLocation" | "getAttribLocation" | "getContext"
+                        | "writeText" | "append" | "appendChild" => Some(HT::H),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn call_args(args: &[CallArg]) -> Vec<&Expr> {
+        args.iter().map(|a| match a { CallArg::Item(e) | CallArg::Spread(e) => e }).collect()
+    }
+
+    fn expr_desc(e: &Expr) -> String {
+        match e {
+            Expr::Ident(n) => n.clone(),
+            Expr::Member { object, property, computed: false, .. } => {
+                match static_ident_name(property) {
+                    Some(p) => format!("{}.{}", Self::expr_desc(object), p),
+                    None => format!("{}[...]", Self::expr_desc(object)),
+                }
+            }
+            Expr::Call { callee, .. } => format!("{}()", Self::expr_desc(callee)),
+            Expr::New { callee, .. } => format!("new {}", Self::expr_desc(callee)),
+            Expr::Member { object, .. } => format!("{}[...]", Self::expr_desc(object)),
+            _ => "host".to_string(),
+        }
+    }
+
+    fn host_err_unknown(line: u32, desc: &str) -> String {
+        format!("front/js-lower: line {}: E_JS_HOST_UNKNOWN: host call '{}' is not in the typed host surface", line, desc)
+    }
+
+    fn emit_host_vals(&mut self, intrinsic: &str, call_desc: &str, line: u32, mut vals: Vec<(String, Option<HT>)>) -> Result<String, String> {
+        let sig = crate::host_surface::lookup(intrinsic)
+            .ok_or_else(|| format!("front/js-lower: line {}: E_JS_HOST_UNKNOWN: intrinsic '{}' for '{}' missing", line, intrinsic, call_desc))?;
+        if vals.len() > sig.params.len() {
+            return Err(format!("front/js-lower: line {}: E_JS_HOST_ARITY: host call '{}' takes {} argument(s), got {}", line, call_desc, sig.params.len(), vals.len()));
+        }
+        while vals.len() < sig.params.len() {
+            let idx = vals.len();
+            if sig.params[idx] == HT::F {
+                vals.push(("0.0f".into(), Some(HT::F)));
+            } else {
+                return Err(format!("front/js-lower: line {}: E_JS_HOST_ARITY: host call '{}' takes {} argument(s), got {}", line, call_desc, sig.params.len(), vals.len()));
+            }
+        }
+        let sabotage = std::env::var("LILA_A12_3_SABOTAGE").as_deref() == Ok("1");
+        for (i, (_, actual)) in vals.iter().enumerate() {
+            let mut want = sig.params[i];
+            let mut want_label = want.text().to_string();
+            if sabotage && intrinsic == "host_document_create_element" {
+                want = HT::F;
+                want_label = "f64".to_string();
+            }
+            if let Some(ht) = actual {
+                if *ht != want {
+                    let sig_label = if sabotage && intrinsic == "host_document_create_element" {
+                        "(f64) -> handle".to_string()
+                    } else {
+                        sig.sig_text()
+                    };
+                    return Err(format!("front/js-lower: line {}: E_JS_HOST_TYPE: host call '{}' argument {}: signature {} wants {}, got {}", line, call_desc, i + 1, sig_label, want_label, ht.text()));
+                }
+            }
+        }
+        self.host_calls.push(HostCallSite {
+            intrinsic: intrinsic.to_string(),
+            signature: sig.sig_text(),
+            line,
+            call: call_desc.to_string(),
+        });
+        let vstr: Vec<String> = vals.iter().map(|(v, _)| v.clone()).collect();
+        let joined = vstr.join(", ");
+        if sig.op == 0 {
+            if sig.ret == HT::V {
+                self.stmt(&format!("call {}({});", intrinsic, joined));
+                Ok("0.0f".into())
+            } else {
+                Ok(self.emit_call(&format!("f32({}({}))", intrinsic, joined)))
+            }
+        } else if sig.ret == HT::V {
+            self.stmt(&format!("call {}({});", intrinsic, joined));
+            Ok("0.0f".into())
+        } else {
+            Ok(self.emit_call(&format!("{}({})", intrinsic, joined)))
+        }
+    }
+
+    fn emit_host_ast(&mut self, intrinsic: &str, call_desc: &str, line: u32, mut vals: Vec<(String, Option<HT>)>, args: &[&Expr]) -> Result<String, String> {
+        for e in args {
+            let ht = self.infer_ht(e);
+            let v = self.lower_expr(e)?;
+            vals.push((v, ht));
+        }
+        self.emit_host_vals(intrinsic, call_desc, line, vals)
+    }
+
+    fn recv_pre(&mut self, object: &Expr) -> Result<Vec<(String, Option<HT>)>, String> {
+        let ht = self.infer_ht(object).or(Some(HT::H));
+        let v = self.lower_expr(object)?;
+        Ok(vec![(v, ht)])
+    }
+
+    fn try_host_call(&mut self, callee: &Expr, args: &[CallArg], line: u32) -> Result<Option<String>, String> {
+        let ae = Self::call_args(args);
+        if let Expr::Ident(name) = callee {
+            let intr = match name.as_str() {
+                "requestAnimationFrame" => Some("host_request_animation_frame"),
+                "setTimeout" => Some("host_set_timeout"),
+                "addEventListener" => Some("host_window_add_event_listener"),
+                _ => None,
+            };
+            if let Some(i) = intr {
+                return Ok(Some(self.emit_host_ast(i, name, line, vec![], &ae)?));
+            }
+            return Ok(None);
+        }
+        let (object, prop) = match callee {
+            Expr::Member { object, property, computed: false, .. } => {
+                match static_ident_name(property) {
+                    Some(p) => (&**object, p),
+                    None => return Ok(None),
+                }
+            }
+            _ => return Ok(None),
+        };
+        let desc = format!("{}.{}", Self::expr_desc(object), prop);
+        if self.is_math_base(object) {
+            let intr = match prop.as_str() {
+                "abs" => "host_math_abs",
+                "floor" => "host_math_floor",
+                "ceil" => "host_math_ceil",
+                "round" => "host_math_round",
+                "min" => "host_math_min",
+                "max" => "host_math_max",
+                "sin" => "host_math_sin",
+                "cos" => "host_math_cos",
+                "tan" => "host_math_tan",
+                "exp" => "host_math_exp",
+                "pow" => "host_math_pow",
+                "atan2" => "host_math_atan2",
+                "sign" => "host_math_sign",
+                "hypot" => "host_math_hypot3",
+                "random" => "host_math_random_ref",
+                _ => return Err(Self::host_err_unknown(line, &desc)),
+            };
+            return Ok(Some(self.emit_host_ast(intr, &desc, line, vec![], &ae)?));
+        }
+        if matches!(object, Expr::Ident(n) if n == "document") {
+            let intr = match prop.as_str() {
+                "getElementById" => "host_document_get_element_by_id",
+                "createElement" => "host_document_create_element",
+                "querySelectorAll" => "host_document_query_all",
+                "addEventListener" => "host_document_add_event_listener",
+                "execCommand" => "host_document_exec_command",
+                _ => return Err(Self::host_err_unknown(line, &desc)),
+            };
+            return Ok(Some(self.emit_host_ast(intr, &desc, line, vec![], &ae)?));
+        }
+        if matches!(object, Expr::Ident(n) if n == "window") {
+            let intr = match prop.as_str() {
+                "addEventListener" => "host_window_add_event_listener",
+                _ => return Err(Self::host_err_unknown(line, &desc)),
+            };
+            return Ok(Some(self.emit_host_ast(intr, &desc, line, vec![], &ae)?));
+        }
+        if matches!(object, Expr::Ident(n) if n == "localStorage") {
+            let intr = match prop.as_str() {
+                "getItem" => "host_storage_get_item",
+                "setItem" => "host_storage_set_item",
+                "removeItem" => "host_storage_remove_item",
+                _ => return Err(Self::host_err_unknown(line, &desc)),
+            };
+            return Ok(Some(self.emit_host_ast(intr, &desc, line, vec![], &ae)?));
+        }
+        if matches!(object, Expr::Ident(n) if n == "performance") {
+            let intr = match prop.as_str() {
+                "now" => "host_performance_now",
+                _ => return Err(Self::host_err_unknown(line, &desc)),
+            };
+            return Ok(Some(self.emit_host_ast(intr, &desc, line, vec![], &ae)?));
+        }
+        if matches!(object, Expr::Ident(n) if n == "URL") {
+            let intr = match prop.as_str() {
+                "createObjectURL" => "host_url_create_object_url",
+                _ => return Err(Self::host_err_unknown(line, &desc)),
+            };
+            return Ok(Some(self.emit_host_ast(intr, &desc, line, vec![], &ae)?));
+        }
+        if matches!(object, Expr::Ident(n) if n == "console") {
+            let intr = match prop.as_str() {
+                "error" => "host_console_error",
+                _ => return Err(Self::host_err_unknown(line, &desc)),
+            };
+            return Ok(Some(self.emit_host_ast(intr, &desc, line, vec![], &ae)?));
+        }
+        if expr_mentions_prop(object, "clipboard") && prop == "writeText" {
+            return Ok(Some(self.emit_host_ast("host_clipboard_write_text", &desc, line, vec![], &ae)?));
+        }
+        let kind = self.expr_kind(object);
+        if kind == Some(HK::WebGL) {
+            let existing = match prop.as_str() {
+                "createShader" => Some("dom_create_shader"),
+                "shaderSource" => Some("dom_shader_source"),
+                "compileShader" => Some("dom_compile_shader"),
+                "createProgram" => Some("dom_create_program"),
+                "attachShader" => Some("dom_attach_shader"),
+                "linkProgram" => Some("dom_link_program"),
+                "useProgram" => Some("dom_use_program"),
+                "getAttribLocation" => Some("dom_get_attrib_location"),
+                "getUniformLocation" => Some("dom_get_uniform_location"),
+                "enableVertexAttribArray" => Some("dom_enable_vertex_attrib_array"),
+                "vertexAttribPointer" => Some("dom_vertex_attrib_pointer"),
+                "uniform1f" => Some("dom_uniform1f"),
+                "uniform3f" => Some("dom_uniform3f"),
+                "clearColor" => Some("dom_clear_color"),
+                "clear" => Some("dom_clear"),
+                "viewport" => Some("dom_viewport"),
+                "drawElements" => Some("dom_draw_elements"),
+                "createBuffer" => Some("dom_create_buffer"),
+                "bindBuffer" => Some("dom_bind_buffer"),
+                _ => None,
+            };
+            if let Some(i) = existing {
+                return Ok(Some(self.emit_host_ast(i, &desc, line, vec![], &ae)?));
+            }
+            let intr = match prop.as_str() {
+                "getShaderParameter" => "host_gl_get_shader_parameter",
+                "getShaderInfoLog" => "host_gl_get_shader_info_log",
+                "getProgramParameter" => "host_gl_get_program_parameter",
+                "getProgramInfoLog" => "host_gl_get_program_info_log",
+                "enable" => "host_gl_enable",
+                "uniform2f" => "host_gl_uniform2f",
+                "uniform3fv" => "host_gl_uniform3fv",
+                "uniform4fv" => "host_gl_uniform4fv",
+                "uniformMatrix4fv" => "host_gl_uniform_matrix4fv",
+                "bufferData" => "host_gl_buffer_data",
+                _ => return Ok(None),
+            };
+            return Ok(Some(self.emit_host_ast(intr, &desc, line, vec![], &ae)?));
+        }
+        if kind == Some(HK::Canvas) {
+            let intr = match prop.as_str() {
+                "getContext" => "host_canvas_get_context",
+                "addEventListener" => "host_dom_add_event_listener",
+                _ => return Ok(None),
+            };
+            let pre = self.recv_pre(object)?;
+            return Ok(Some(self.emit_host_ast(intr, &desc, line, pre, &ae)?));
+        }
+        if kind == Some(HK::AudioContext) {
+            let intr = match prop.as_str() {
+                "createGain" => "host_audio_create_gain",
+                "createOscillator" => "host_audio_create_oscillator",
+                "createBiquadFilter" => "host_audio_create_biquad_filter",
+                "createBuffer" => "host_audio_create_buffer",
+                "createBufferSource" => "host_audio_create_buffer_source",
+                "resume" => "host_audio_resume",
+                _ => return Ok(None),
+            };
+            let pre = self.recv_pre(object)?;
+            return Ok(Some(self.emit_host_ast(intr, &desc, line, pre, &ae)?));
+        }
+        if kind == Some(HK::AudioNode) {
+            let intr = match prop.as_str() {
+                "connect" => "host_audio_node_connect",
+                "start" => "host_audio_node_start",
+                "stop" => "host_audio_node_stop",
+                _ => return Ok(None),
+            };
+            let pre = self.recv_pre(object)?;
+            return Ok(Some(self.emit_host_ast(intr, &desc, line, pre, &ae)?));
+        }
+        if kind == Some(HK::AudioParam) {
+            let intr = match prop.as_str() {
+                "setValueAtTime" => "host_audio_param_set_value_at_time",
+                "exponentialRampToValueAtTime" => "host_audio_param_exponential_ramp",
+                "linearRampToValueAtTime" => "host_audio_param_linear_ramp",
+                "setTargetAtTime" => "host_audio_param_set_target",
+                _ => return Ok(None),
+            };
+            let pre = self.recv_pre(object)?;
+            return Ok(Some(self.emit_host_ast(intr, &desc, line, pre, &ae)?));
+        }
+        if kind == Some(HK::AudioBuffer) {
+            let intr = match prop.as_str() {
+                "getChannelData" => "host_audio_buffer_get_channel_data",
+                _ => return Ok(None),
+            };
+            let pre = self.recv_pre(object)?;
+            return Ok(Some(self.emit_host_ast(intr, &desc, line, pre, &ae)?));
+        }
+        if kind == Some(HK::FileReader) {
+            let intr = match prop.as_str() {
+                "readAsText" => "host_filereader_read_as_text",
+                _ => return Ok(None),
+            };
+            let pre = self.recv_pre(object)?;
+            return Ok(Some(self.emit_host_ast(intr, &desc, line, pre, &ae)?));
+        }
+        if kind == Some(HK::Event) {
+            let intr = match prop.as_str() {
+                "preventDefault" => "host_event_prevent_default",
+                "stopPropagation" => "host_event_stop_propagation",
+                _ => return Ok(None),
+            };
+            let pre = self.recv_pre(object)?;
+            return Ok(Some(self.emit_host_ast(intr, &desc, line, pre, &ae)?));
+        }
+        if kind == Some(HK::ClassList) {
+            let intr = match prop.as_str() {
+                "add" => "host_dom_class_list_add",
+                "remove" => "host_dom_class_list_remove",
+                "toggle" => "host_dom_class_list_toggle",
+                "contains" => "host_dom_class_list_contains",
+                _ => return Ok(None),
+            };
+            let pre = self.recv_pre(object)?;
+            return Ok(Some(self.emit_host_ast(intr, &desc, line, pre, &ae)?));
+        }
+        if kind == Some(HK::Style) {
+            let intr = match prop.as_str() {
+                "setProperty" => "host_dom_style_set_property",
+                _ => return Ok(None),
+            };
+            let pre = self.recv_pre(object)?;
+            return Ok(Some(self.emit_host_ast(intr, &desc, line, pre, &ae)?));
+        }
+        if matches!(kind, Some(HK::Dom) | Some(HK::Other) | Some(HK::FileList) | None) {
+            if matches!(kind, Some(HK::Other) | None) {
+                let audio_fallback = match prop.as_str() {
+                    "connect" => Some("host_audio_node_connect"),
+                    "start" => Some("host_audio_node_start"),
+                    "stop" => Some("host_audio_node_stop"),
+                    _ => None,
+                };
+                if let Some(i) = audio_fallback {
+                    let pre = self.recv_pre(object)?;
+                    return Ok(Some(self.emit_host_ast(i, &desc, line, pre, &ae)?));
+                }
+            }
+            if prop == "click" && matches!(object, Expr::Ident(n) if n == "sfx") {
+                return Ok(None);
+            }
+            let intr = match prop.as_str() {
+                "addEventListener" => Some("host_dom_add_event_listener"),
+                "appendChild" => Some("host_dom_append_child"),
+                "append" => Some("host_dom_append"),
+                "click" => Some("host_dom_click"),
+                "focus" => Some("host_dom_focus"),
+                "select" => Some("host_dom_select"),
+                "closest" => Some("host_dom_closest"),
+                "getAttribute" => Some("host_dom_get_attribute"),
+                "setAttribute" => Some("host_dom_set_attribute"),
+                "remove" if args.is_empty() => Some("host_dom_remove"),
+                _ => None,
+            };
+            if let Some(i) = intr {
+                let pre = self.recv_pre(object)?;
+                return Ok(Some(self.emit_host_ast(i, &desc, line, pre, &ae)?));
+            }
+        }
+        Ok(None)
+    }
+
+    fn try_host_member(&mut self, object: &Expr, property: &Expr, line: u32) -> Result<Option<String>, String> {
+        let prop = match static_ident_name(property) {
+            Some(p) => p,
+            None => return Ok(None),
+        };
+        let desc = format!("{}.{}", Self::expr_desc(object), prop);
+        if self.is_math_base(object) {
+            let intr = match prop.as_str() {
+                "PI" => "host_math_pi",
+                "SQRT1_2" => "host_math_sqrt1_2",
+                "random" => "host_math_random_ref",
+                _ => return Ok(None),
+            };
+            return Ok(Some(self.emit_host_ast(intr, &desc, line, vec![], &[])?));
+        }
+        if matches!(object, Expr::Ident(n) if n == "document") {
+            let intr = match prop.as_str() {
+                "body" => "host_document_body",
+                "hidden" => "host_document_hidden",
+                _ => return Ok(None),
+            };
+            return Ok(Some(self.emit_host_ast(intr, &desc, line, vec![], &[])?));
+        }
+        if matches!(object, Expr::Ident(n) if n == "window") {
+            let intr = match prop.as_str() {
+                "AudioContext" => "host_window_audio_context",
+                "webkitAudioContext" => "host_window_webkit_audio_context",
+                _ => return Ok(None),
+            };
+            return Ok(Some(self.emit_host_ast(intr, &desc, line, vec![], &[])?));
+        }
+        if prop == "name" {
+            let pre = self.recv_pre(object)?;
+            return Ok(Some(self.emit_host_ast("host_file_get_name", &desc, line, pre, &[])?));
+        }
+        let kind = self.expr_kind(object);
+        if kind == Some(HK::WebGL) {
+            let intr = match prop.as_str() {
+                "COMPILE_STATUS" => "host_gl_enum_compile_status",
+                "LINK_STATUS" => "host_gl_enum_link_status",
+                "VERTEX_SHADER" => "host_gl_enum_vertex_shader",
+                "FRAGMENT_SHADER" => "host_gl_enum_fragment_shader",
+                "ARRAY_BUFFER" => "host_gl_enum_array_buffer",
+                "ELEMENT_ARRAY_BUFFER" => "host_gl_enum_element_array_buffer",
+                "STATIC_DRAW" => "host_gl_enum_static_draw",
+                "FLOAT" => "host_gl_enum_float",
+                "UNSIGNED_SHORT" => "host_gl_enum_unsigned_short",
+                "TRIANGLES" => "host_gl_enum_triangles",
+                "COLOR_BUFFER_BIT" => "host_gl_enum_color_buffer_bit",
+                "DEPTH_BUFFER_BIT" => "host_gl_enum_depth_buffer_bit",
+                "DEPTH_TEST" => "host_gl_enum_depth_test",
+                "CULL_FACE" => "host_gl_enum_cull_face",
+                _ => return Ok(None),
+            };
+            return Ok(Some(self.emit_host_ast(intr, &desc, line, vec![], &[])?));
+        }
+        if kind == Some(HK::AudioContext) {
+            let intr = match prop.as_str() {
+                "destination" => "host_audio_get_destination",
+                "currentTime" => "host_audio_get_current_time",
+                "sampleRate" => "host_audio_get_sample_rate",
+                "state" => "host_audio_get_state",
+                _ => return Ok(None),
+            };
+            let pre = self.recv_pre(object)?;
+            return Ok(Some(self.emit_host_ast(intr, &desc, line, pre, &[])?));
+        }
+        if kind == Some(HK::AudioNode) {
+            let intr = match prop.as_str() {
+                "type" => "host_audio_node_get_type",
+                "buffer" => "host_audio_node_get_buffer",
+                "frequency" => "host_audio_node_get_frequency",
+                "gain" => "host_audio_node_get_gain",
+                _ => return Ok(None),
+            };
+            let pre = self.recv_pre(object)?;
+            return Ok(Some(self.emit_host_ast(intr, &desc, line, pre, &[])?));
+        }
+        if kind == Some(HK::AudioParam) {
+            if prop == "value" {
+                let pre = self.recv_pre(object)?;
+                return Ok(Some(self.emit_host_ast("host_audio_param_get_value", &desc, line, pre, &[])?));
+            }
+            return Ok(None);
+        }
+        if kind == Some(HK::FileReader) {
+            if prop == "result" {
+                let pre = self.recv_pre(object)?;
+                return Ok(Some(self.emit_host_ast("host_filereader_get_result", &desc, line, pre, &[])?));
+            }
+            return Ok(None);
+        }
+        if kind == Some(HK::File) {
+            if prop == "name" {
+                let pre = self.recv_pre(object)?;
+                return Ok(Some(self.emit_host_ast("host_file_get_name", &desc, line, pre, &[])?));
+            }
+            return Err(Self::host_err_unknown(line, &desc));
+        }
+        if kind == Some(HK::Event) {
+            let intr = match prop.as_str() {
+                "pointerId" => "host_event_get_pointer_id",
+                "clientX" => "host_event_get_client_x",
+                "clientY" => "host_event_get_client_y",
+                "deltaY" => "host_event_get_delta_y",
+                "key" => "host_event_get_key",
+                "code" => "host_event_get_code",
+                "button" => "host_event_get_button",
+                "pointerType" => "host_event_get_pointer_type",
+                "type" => "host_event_get_type",
+                "target" => "host_event_get_target",
+                "dataTransfer" => "host_event_get_data_transfer",
+                _ => return Ok(None),
+            };
+            let pre = self.recv_pre(object)?;
+            return Ok(Some(self.emit_host_ast(intr, &desc, line, pre, &[])?));
+        }
+        if kind == Some(HK::Canvas) {
+            let intr = match prop.as_str() {
+                "width" => "host_canvas_get_width",
+                "height" => "host_canvas_get_height",
+                _ => return Ok(None),
+            };
+            let pre = self.recv_pre(object)?;
+            return Ok(Some(self.emit_host_ast(intr, &desc, line, pre, &[])?));
+        }
+        if expr_mentions_prop(object, "clipboard") && prop == "clipboard" {
+            return Ok(None);
+        }
+        if matches!(kind, Some(HK::Dom) | Some(HK::Other) | Some(HK::FileList) | None) {
+            if matches!(kind, Some(HK::Other) | None) {
+                let audio_prop = match prop.as_str() {
+                    "frequency" => Some("host_audio_node_get_frequency"),
+                    "gain" => Some("host_audio_node_get_gain"),
+                    "name" => Some("host_file_get_name"),
+                    _ => None,
+                };
+                if let Some(i) = audio_prop {
+                    let pre = self.recv_pre(object)?;
+                    return Ok(Some(self.emit_host_ast(i, &desc, line, pre, &[])?));
+                }
+            }
+            let intr = match prop.as_str() {
+                "textContent" => Some("host_dom_get_text_content"),
+                "innerHTML" => Some("host_dom_get_inner_html"),
+                "value" => Some("host_dom_get_value"),
+                "files" => Some("host_dom_get_files"),
+                "children" => Some("host_dom_get_children"),
+                "hidden" => Some("host_dom_get_hidden"),
+                "classList" => Some("host_dom_class_list_get"),
+                "style" => Some("host_dom_style_get"),
+                "width" => Some("host_dom_get_width"),
+                "height" => Some("host_dom_get_height"),
+                _ => None,
+            };
+            if let Some(i) = intr {
+                let pre = self.recv_pre(object)?;
+                return Ok(Some(self.emit_host_ast(i, &desc, line, pre, &[])?));
+            }
+        }
+        Ok(None)
+    }
+
+    fn try_host_assign(&mut self, target: &Expr, right: &Expr, op: &str, line: u32) -> Result<Option<String>, String> {
+        let (object, prop) = match target {
+            Expr::Member { object, property, computed: false, .. } => {
+                match static_ident_name(property) {
+                    Some(p) => (&**object, p),
+                    None => return Ok(None),
+                }
+            }
+            _ => return Ok(None),
+        };
+        if let Expr::Member { object: base, property: style_prop, computed: false, .. } = object {
+            if static_ident_name(style_prop).as_deref() == Some("style") {
+                if op != "=" {
+                    return Err(format!("front/js-lower: line {}: E_JS_HOST_ASSIGN: compound assignment on host style property '{}'", line, Self::expr_desc(target)));
+                }
+                let desc = format!("{} =", Self::expr_desc(target));
+                let bht = self.infer_ht(base).or(Some(HT::H));
+                let bv = self.lower_expr(base)?;
+                let sh = self.emit_host_vals("host_dom_style_get", &desc, line, vec![(bv, bht)])?;
+                let rht = self.infer_ht(right);
+                let rv = self.lower_expr(right)?;
+                let rv2 = rv.clone();
+                self.emit_host_vals("host_dom_style_set_property", &desc, line, vec![
+                    (sh, Some(HT::H)),
+                    (flit(str_id(&prop) as f64), Some(HT::S)),
+                    (rv, rht),
+                ])?;
+                return Ok(Some(rv2));
+            }
+        }
+        if op != "=" {
+            return Ok(None);
+        }
+        let kind = self.expr_kind(object);
+        let desc = format!("{} =", Self::expr_desc(target));
+        let (intr, want_ht) = if kind == Some(HK::Canvas) && matches!(prop.as_str(), "width" | "height") {
+            (if prop == "width" { "host_canvas_set_width" } else { "host_canvas_set_height" }, HT::F)
+        } else if kind == Some(HK::AudioNode) {
+            match prop.as_str() {
+                "type" => ("host_audio_node_set_type", HT::S),
+                "buffer" => ("host_audio_node_set_buffer", HT::H),
+                _ => return Ok(None),
+            }
+        } else if kind == Some(HK::AudioParam) && prop == "value" {
+            ("host_audio_param_set_value", HT::F)
+        } else if kind == Some(HK::FileReader) && prop == "onload" {
+            ("host_filereader_set_onload", HT::H)
+        } else if prop == "buffer" && !matches!(kind, Some(HK::AudioNode)) {
+            ("host_audio_node_set_buffer", HT::H)
+        } else {
+            if prop == "type" {
+                match kind {
+                    Some(HK::Dom) => ("host_dom_set_type", HT::S),
+                    Some(HK::AudioNode) => ("host_audio_node_set_type", HT::S),
+                    _ => {
+                        match self.infer_ht(right) {
+                            Some(HT::F) => return Ok(None),
+                            Some(HT::S) => ("host_dom_set_type", HT::S),
+                            _ => ("host_audio_node_set_type", HT::S),
+                        }
+                    }
+                }
+            } else {
+            let dom = match prop.as_str() {
+                "textContent" => Some(("host_dom_set_text_content", HT::S)),
+                "innerHTML" => Some(("host_dom_set_inner_html", HT::S)),
+                "value" => Some(("host_dom_set_value", HT::S)),
+                "hidden" => Some(("host_dom_set_hidden", HT::F)),
+                "className" => Some(("host_dom_set_class_name", HT::S)),
+                "title" => Some(("host_dom_set_title", HT::S)),
+                "placeholder" => Some(("host_dom_set_placeholder", HT::S)),
+                "href" => Some(("host_dom_set_href", HT::S)),
+                "download" => Some(("host_dom_set_download", HT::S)),
+                "width" => Some(("host_dom_set_width", HT::F)),
+                "height" => Some(("host_dom_set_height", HT::F)),
+                _ => None,
+            };
+            match dom {
+                Some(x) => x,
+                None => return Ok(None),
+            }
+            }
+        };
+        let pre = self.recv_pre(object)?;
+        let rht = self.infer_ht(right);
+        let rv = self.lower_expr(right)?;
+        let rv2 = rv.clone();
+        let _ = want_ht;
+        self.emit_host_vals(intr, &desc, line, {
+            let mut v = pre;
+            v.push((rv, rht));
+            v
+        })?;
+        Ok(Some(rv2))
+    }
+
+    fn try_host_new(&mut self, callee: &Expr, args: &[CallArg], line: u32) -> Result<Option<String>, String> {
+        let name = match callee {
+            Expr::Ident(n) => n.clone(),
+            _ => return Ok(None),
+        };
+        let desc = format!("new {}", name);
+        let ae = Self::call_args(args);
+        match name.as_str() {
+            "Ctor" | "AudioContext" | "webkitAudioContext" => Ok(Some(self.emit_host_ast("host_audio_context_create", &desc, line, vec![], &[])?)),
+            "FileReader" => Ok(Some(self.emit_host_ast("host_filereader_create", &desc, line, vec![], &[])?)),
+            "Blob" => Ok(Some(self.emit_host_ast("host_blob_create", &desc, line, vec![], &ae)?)),
+            _ => Ok(None),
         }
     }
 
@@ -990,9 +1949,12 @@ impl Lowerer {
         Ok(Some(r))
     }
 
-    fn lower_call(&mut self, callee: &Expr, args: &[CallArg]) -> Result<String, String> {
+    fn lower_call(&mut self, callee: &Expr, args: &[CallArg], line: u32) -> Result<String, String> {
+        if let Some(r) = self.try_host_call(callee, args, line)? {
+            return Ok(r);
+        }
         // Static Math.* and global builtins
-        if let Expr::Member { object, property, computed: false } = callee {
+        if let Expr::Member { object, property, computed: false, .. } = callee {
             if self.is_math_base(object) {
                 let name = Self::static_prop_name(property).unwrap_or_default();
                 if let Some(c) = self.lower_math_const(&name) {
@@ -1064,10 +2026,17 @@ impl Lowerer {
             let recv_val = self.lower_expr(object)?;
             let recv = self.emit_let(&recv_val);
             if let Some(p) = Self::static_prop_name(property) {
-                if let Some(r) = self.lower_std_call(recv.clone(), &p, args)? {
-                    return Ok(r);
+                let is_std = matches!(p.as_str(),
+                    "push" | "pop" | "slice" | "splice" | "join" | "forEach" | "map" | "filter"
+                    | "some" | "findIndex" | "includes" | "indexOf" | "trim" | "toLowerCase"
+                    | "toUpperCase" | "replace" | "toFixed" | "values" | "split" | "match"
+                    | "test" | "charCodeAt" | "add" | "has" | "get" | "set" | "delete");
+                if is_std {
+                    if let Some(r) = self.lower_std_call(recv.clone(), &p, args)? {
+                        return Ok(r);
+                    }
                 }
-                // evaluate args then generic getprop+call
+                // evaluate args once then generic getprop+call
                 let mut av: Vec<String> = Vec::new();
                 for a in args {
                     let e = match a { CallArg::Item(e) => e, CallArg::Spread(e) => e };
@@ -1154,8 +2123,7 @@ impl Lowerer {
                     return Ok(self.emit_call(&format!("__js_is_nan({})", a0)));
                 }
                 "requestAnimationFrame" | "setTimeout" | "clearTimeout" => {
-                    for a in args { let e = match a { CallArg::Item(e) => e, CallArg::Spread(e) => e }; let v = self.lower_expr(e)?; let t = self.emit_let(&v); let _ = t; }
-                    return Ok(self.emit_call(&format!("__js_host_op(0.0f, {})", flit(str_id(name) as f64))));
+                    return Err(format!("front/js-lower: line {}: E_JS_HOST_UNKNOWN: host call '{}' must resolve to a typed intrinsic", line, name));
                 }
                 "console" => {}
                 _ => {}
@@ -1183,7 +2151,10 @@ impl Lowerer {
         Ok(self.emit_let(&call))
     }
 
-    fn lower_new(&mut self, callee: &Expr, args: &[CallArg]) -> Result<String, String> {
+    fn lower_new(&mut self, callee: &Expr, args: &[CallArg], line: u32) -> Result<String, String> {
+        if let Some(r) = self.try_host_new(callee, args, line)? {
+            return Ok(r);
+        }
         let mut av: Vec<String> = Vec::new();
         for a in args {
             let e = match a { CallArg::Item(e) => e, CallArg::Spread(e) => e };
@@ -1230,8 +2201,11 @@ impl Lowerer {
         }
     }
 
-    fn lower_member(&mut self, object: &Expr, property: &Expr, computed: bool) -> Result<String, String> {
+    fn lower_member(&mut self, object: &Expr, property: &Expr, computed: bool, line: u32) -> Result<String, String> {
         if !computed {
+            if let Some(r) = self.try_host_member(object, property, line)? {
+                return Ok(r);
+            }
             if self.is_math_base(object) {
                 if let Some(p) = Self::static_prop_name(property) {
                     if let Some(c) = self.lower_math_const(&p) {
@@ -1272,7 +2246,7 @@ impl Lowerer {
                 self.host_globals.insert(name.to_string(), g.clone());
                 Ok(LVal::Global(g))
             }
-            Expr::Member { object, property, computed } => {
+            Expr::Member { object, property, computed, .. } => {
                 let ov = self.lower_expr(object)?;
                 let obj_t = self.emit_let(&ov);
                 let key = if *computed {
@@ -1446,9 +2420,9 @@ impl Lowerer {
                 let mk = format!("__js_make_closure({}, {}, {})", flit((id + 1) as f64), env, flit(params.len() as f64));
                 Ok(self.emit_let(&mk))
             }
-            Expr::Member { object, property, computed } => self.lower_member(object, property, *computed),
-            Expr::Call { callee, args } => self.lower_call(callee, args),
-            Expr::New { callee, args } => self.lower_new(callee, args),
+            Expr::Member { object, property, computed, line } => self.lower_member(object, property, *computed, *line),
+            Expr::Call { callee, args, line } => self.lower_call(callee, args, *line),
+            Expr::New { callee, args, line } => self.lower_new(callee, args, *line),
             Expr::Unary { op, arg } => {
                 match op.as_str() {
                     "-" => {
@@ -1534,7 +2508,7 @@ impl Lowerer {
                 self.close();
                 Ok(r)
             }
-            Expr::Assign { op, left, right } => {
+            Expr::Assign { op, left, right, line } => {
                 match left {
                     AssignLeft::Pattern(pat) => {
                         let rv = self.lower_expr(right)?;
@@ -1547,6 +2521,9 @@ impl Lowerer {
                         Ok(rt)
                     }
                     AssignLeft::Expr(target) => {
+                        if let Some(rv) = self.try_host_assign(target, right, op, *line)? {
+                            return Ok(rv);
+                        }
                         let lv = self.lower_lvalue(target)?;
                         if op == "=" {
                             let rv = self.lower_expr(right)?;
@@ -1568,6 +2545,7 @@ impl Lowerer {
     }
 
     fn lower_program(&mut self, prog: &JsProgram) -> Result<String, String> {
+        scan_host_kinds(prog, &mut self.var_kinds, &mut self.event_vars);
         self.declare_top_globals(prog);
         // Compile top-level function bodies now that all top-level ids are known.
         let mut top_fns: Vec<(usize, String, &[Pattern], &[Stmt])> = Vec::new();
@@ -1598,6 +2576,10 @@ impl Lowerer {
         text.push_str("game { title: \"TURBO RUSH SSA\" width: 320 height: 180 wrap: false }\n");
         text.push_str("global {\n");
         text.push_str("  arr f32[16384] __mem;\n");
+        text.push_str("  arr f32[64] __dom_ro;\n");
+        text.push_str("  arr f32[4096] __dom_state;\n");
+        text.push_str("  arr f32[4096] __dom_aux;\n");
+        text.push_str("  arr f32[4096] __dom_prog;\n");
         text.push_str("  arr u32[16384] __ssa_regs;\n");
         text.push_str("  arr f32[1024] __globals;\n");
         text.push_str("  arr f32[64] __xargs;\n");
@@ -2138,10 +3120,6 @@ fn __js_make_closure(fid: f32, env: f32, arity: f32) {
   __mem[int(b + 3.0f)] = arity;
   return h;
 }
-fn __js_host_op(recv: f32, key: f32) {
-  __host_seq = __host_seq + 1.0f;
-  return 0.0f;
-}
 fn __js_throw(v: f32) {
   __host_seq = __host_seq + 1.0f;
   return v;
@@ -2456,7 +3434,7 @@ fn count_nodes(prog: &JsProgram) -> (usize, usize) {
             Expr::Array(items) => for it in items { match it { ArrayItem::Item(x) => expr(x, fns, stmts), ArrayItem::Spread(x) => expr(x, fns, stmts), _ => {} } },
             Expr::Object(props) => for p in props { if let Some(v) = &p.value { expr(v, fns, stmts); } },
             Expr::Member { object, property, .. } => { expr(object, fns, stmts); expr(property, fns, stmts); }
-            Expr::Call { callee, args } | Expr::New { callee, args } => {
+            Expr::Call { callee, args, .. } | Expr::New { callee, args, .. } => {
                 expr(callee, fns, stmts);
                 for a in args { match a { CallArg::Item(x) => expr(x, fns, stmts), CallArg::Spread(x) => expr(x, fns, stmts) } }
             }
@@ -2526,6 +3504,7 @@ pub fn lower_script_to_lila(path: &str, text: &str) -> Result<(String, LowerRepo
         ssa_blocks: 0,
         ssa_insts: 0,
         ssa_f64_ops: 0,
+        host_calls: lw.host_calls.clone(),
     };
     Ok((lila, rep))
 }

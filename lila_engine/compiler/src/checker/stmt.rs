@@ -1302,7 +1302,7 @@ pub(crate) fn check_stmt(s: &Stmt, env: &mut FnEnv, f: &FnInfo, r: &CtxRefs) -> 
                 }
                 return Ok(());
             }
-            if name.starts_with("dom_") {
+            if name.starts_with("dom_") || name.starts_with("host_") {
                 let _ = super::expr::check_builtin(name, args, &env.locals, f, r)?;
                 return Ok(());
             }

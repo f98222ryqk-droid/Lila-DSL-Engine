@@ -69,6 +69,7 @@ pub mod export;
 /// its versioned binary + JSON interchange forms, its static verifier and
 /// the mechanical .lila/.ts -> SSA lowering.
 pub mod lila_ssa;
+pub mod host_surface;
 /// v80 OPT_RENDER §13 — the Table-Driven Synthesis: the Feature Manifest
 /// (spec/render_spec.toml) and its generated registries. build.rs stamps
 /// these files on every build; they are COMMITTED (R1) and line-stamped

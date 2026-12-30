@@ -160,37 +160,37 @@ rows = d.get("per_function", [])
 def chk(cond, ok, bad):
     print(("PASS: " + ok) if cond else ("FAIL: " + bad))
 chk(rc == 0, "VDG strict exit 0", f"VDG exit {rc}")
-chk(left["functions"] == 319 and right["functions"] == 319, "VDG functions compared 319/319", "VDG function counts differ from 319")
-chk(left["tier1"]["int_roots"] == 108 and left["tier1"]["int_observables"] == 108,
-    "tier1 instruction roots 108, integer observables 108",
+chk(left["functions"] == 279 and right["functions"] == 279, "VDG functions compared 279/279", "VDG function counts differ from 279")
+chk(left["tier1"]["int_roots"] == 103 and left["tier1"]["int_observables"] == 103,
+    "tier1 instruction roots 103, integer observables 103",
     f"tier1 roots={left['tier1']['int_roots']} observables={left['tier1']['int_observables']}")
-chk(pair["tier1"]["pairs_total"] == 108 and pair["tier1"]["proved"] == 108 and pair["tier1"]["bounded"] == 0
+chk(pair["tier1"]["pairs_total"] == 103 and pair["tier1"]["proved"] == 103 and pair["tier1"]["bounded"] == 0
     and pair["tier1"]["refuted"] == 0 and pair["tier1"]["inconclusive"] == 0,
-    "tier1 PROVED=108 BOUNDED=0 REFUTED=0 INCONCLUSIVE=0",
+    "tier1 PROVED=103 BOUNDED=0 REFUTED=0 INCONCLUSIVE=0",
     f"tier1 pair={pair['tier1']}")
 chk(pair["tier1"]["unmatched_left"] == 0 and pair["tier1"]["unmatched_right"] == 0,
     "tier1 unmatched=0", "tier1 unmatched roots present")
-chk(left["tier2"]["fp_roots"] == 2075 and left["tier2"]["f32_ops"] == 2075 and left["tier2"]["f64_ops"] == 0
+chk(left["tier2"]["fp_roots"] == 1804 and left["tier2"]["f32_ops"] == 1804 and left["tier2"]["f64_ops"] == 0
     and left["tier2"]["q32_ops"] == 0,
-    "tier2 roots=2075 f32=2075 f64=0 q32=0",
+    "tier2 roots=1804 f32=1804 f64=0 q32=0",
     f"tier2 module={left['tier2']}")
-chk(pair["tier2"]["pairs_total"] == 2075 and pair["tier2"]["isomorphic"] == 2075
+chk(pair["tier2"]["pairs_total"] == 1804 and pair["tier2"]["isomorphic"] == 1804
     and pair["tier2"]["divergent"] == 0 and pair["tier2"]["unmatched_left"] == 0
     and pair["tier2"]["unmatched_right"] == 0,
-    "tier2 ISOMORPHIC=2075 divergent=0 unmatched=0",
+    "tier2 ISOMORPHIC=1804 divergent=0 unmatched=0",
     f"tier2 pair={pair['tier2']}")
-chk(pair["tier3"]["pairs_total"] == 2297 and pair["tier3"]["order_matched"] == 2297
+chk(pair["tier3"]["pairs_total"] == 2035 and pair["tier3"]["order_matched"] == 2035
     and pair["tier3"]["functions_divergent"] == 0
     and pair["tier3"]["store_order_mismatch"] == 0 and pair["tier3"]["rng_order_mismatch"] == 0
     and pair["tier3"]["ui_order_mismatch"] == 0,
-    "tier3 matched=2297/2297 divergent functions=0",
+    "tier3 matched=2035/2035 divergent functions=0",
     f"tier3 pair={pair['tier3']}")
 chk(pair["mismatches"] == 0 and pair["unproved"] == 0 and len(pair["mappings"]) == 0,
     "whole-module mismatches=0 unproved=0 mappings=0",
     f"whole pair mismatches={pair['mismatches']} unproved={pair['unproved']} mappings={len(pair['mappings'])}")
-chk(len(rows) == 319 and pair.get("functions_compared") == 319
+chk(len(rows) == 279 and pair.get("functions_compared") == 279
     and pair.get("functions_left_only") == 0 and pair.get("functions_right_only") == 0,
-    "per-function rows 319/319, no one-sided functions",
+    "per-function rows 279/279, no one-sided functions",
     f"per-function rows={len(rows)} compared={pair.get('functions_compared')}")
 bad = [r["fn"] for r in rows if r["mismatches"] != 0 or r["unproved"] != 0 or not r["left"] or not r["right"]]
 chk(not bad, "every per-function row has mismatches=0 unproved=0",
