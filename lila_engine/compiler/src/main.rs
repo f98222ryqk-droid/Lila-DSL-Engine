@@ -2408,6 +2408,36 @@ fn main() {
                     ml, out.minelist.len());
             }
         }
+        // Slice A12.1: JavaScript parse front end (Acorn-equivalent coverage).
+        "js-parse" => {
+            if args.len() < 3 {
+                eprintln!("usage: lilac js-parse <script.js>");
+                std::process::exit(2);
+            }
+            let in_path = &args[2];
+            let text = match std::fs::read_to_string(in_path) {
+                Ok(t) => t,
+                Err(e) => { eprintln!("error: cannot read '{}': {}", in_path, e); std::process::exit(1); }
+            };
+            match front::js_parse::parse_program_report(in_path, &text) {
+                Ok(rep) => {
+                    if let Some(tag) = &rep.sabotage {
+                        println!("A12_SABOTAGE_LANDED: {}", tag);
+                    }
+                    println!("js-parse: {}: OK", rep.path);
+                    println!("top-items: {}", rep.top_items);
+                    println!("top-functions: {}", rep.top_functions);
+                    println!("top-statements: {}", rep.top_statements);
+                    println!("skipped: {}", rep.skipped);
+                    println!("regex-literals: {}", rep.regex_literals);
+                    for (k, v) in &rep.counts {
+                        println!("kind {} {}", k, v);
+                    }
+                    std::process::exit(0);
+                }
+                Err(e) => { eprintln!("error: {}", e); std::process::exit(1); }
+            }
+        }
         other => {
             eprintln!("unknown subcommand '{}'", other);
             std::process::exit(2);

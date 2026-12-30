@@ -4266,3 +4266,58 @@ Heavy gate note: the first `test_turbo_rush_full.sh` run was interrupted by a Cl
   zero drift; `test_export.sh --checks-only` PASS=34 FAIL=0; `test_a11.sh`
   **PASS=24 FAIL=0**; `test_a11.sh --sabotage` **PASS=23 FAIL=1**, rc=1, named
   `canvas backing store equals innerWidth * devicePixelRatio`.
+
+# Slice A12.1 — Turbo Rush JS construct inventory + Rust parse stage (2026-12-30)
+
+- New programme replaces scripts/js_front.mjs for Turbo Rush with a Rust front
+  end under compiler/src/front/ that lowers to verified LILA-SSA. Old pipeline,
+  carts (turbo_rush/* and web/turbo_rush_html.*), source HTML pin and goldens
+  are untouched. Source pin b331a246… still 175,236 B.
+- scripts/js_construct_inventory.mjs: Acorn 8.18.0 inventory of the inline
+  146,290 B / 3,301-line script. Committed docs/TURBO_RUSH_JS_CONSTRUCTS.md
+  (274 top-level items = 78 function declarations + 196 statements; 191
+  functions = 78 decl + 33 expr + 80 arrow; 32 nested, 19 closures; 60 object
+  literals / 271 Property; 255 array literals; 11 regex; 16 try + 16 catch +
+  1 throw; 41 for-of; 3 templates with 0 substitutions; 0 classes/switch/
+  labels/for-in/this/optional-chain/nullish/getters/setters; 48 new; host
+  touches document 26, window 2, localStorage 17, performance 1, Math 147;
+  1 WebGL getContext('webgl'), 0 canvas 2D; 21,511 Acorn nodes over 39 types).
+- Baseline (pre-slice release binary, LILAC_FORCE_GENERAL_TS=1, Node fallback
+  disabled): whole script rejected at lexer line 1906:47 on first regex `\s+`.
+  Per top-level item probe (274): 44 accepted (43 var decl + 1 expr stmt),
+  230 rejected (78/78 functions, 152/196 statements). Named rejects: string
+  values 10, object literal 27, leading-dot float/syntax 25, null/undefined 18,
+  try 11, template 3, destructuring 2, unary keyword 2, throw 1, Math.random 1,
+  regex lexer 4, async arrow parse 2, lowering 124 (mostly unknown globals).
+  Baseline table kept in docs/TURBO_RUSH_SSA_FRONTEND.md.
+- New compiler/src/front/js_parse.rs + `lilac js-parse`: real lexer/parser
+  retaining every node; added regex literals with division context, object
+  literals/methods/shorthand, try/catch/finally/throw, for-of + destructuring
+  (declarations/loops/assignment), spread, async/await, void/typeof/delete/~,
+  in/instanceof, leading-dot/exponent/separator numbers, template literals
+  (no subst; `${}` is E_JS_TEMPLATE_SUBST). Unsupported constructs return loud
+  named E_JS_* rejections (class, switch, labeled, for-in, optional chaining,
+  nullish, accessors, rest/default params, computed keys, object spread).
+  No skipping: parse report prints top items/functions/statements/skipped and
+  every Acorn node-type count.
+- Measured after slice: 274/274 top-level items (78/78 functions, 196/196
+  statements), skipped=0, 39/39 Acorn node types exact (21,511/21,511 nodes).
+  Lowering to LILA-SSA is next slice; compiler verifies module via
+  lila_ssa::lower_program/verify/codegen::gen_ssa.
+- Gate scripts/test_a12_1.sh: PASS=20 FAIL=0. --sabotage (LILA_A12_SABOTAGE=1
+  drops last top-level statement): marker A12_SABOTAGE_LANDED, rc=1, named
+  FAIL: top-level statements 195 != 196 (+ skipped 1, node mismatches).
+- Full battery: cargo test --release 466 lib + 195 bin pass (2 ignored);
+  test_state_gate.sh 90/90 + 9/9; test_fp_rules.sh PASS; render_gate.sh
+  --strict ALL GREEN; freeze_goldens.sh --check 124 zero drift;
+  test_export.sh --checks-only PASS=34 FAIL=0; test_a11.sh PASS=24 FAIL=0;
+  test_front_ts.sh PASS. No golden changed, no existing gate edited.
+- Live page browser check (820x639, headless Chromium): heading TURBORUSH!,
+  gold boost conic fill, no page errors confirmed 13313d5 fixes; visible
+  remaining deltas vs local source page: name input shows baked "COMPARE"
+  instead of placeholder TURBO/TYPE NAME (from --seed-name "COMPARE" in
+  scripts/build_transpiled_turbo.sh, predates 13313d5), mode-row text 13px vs
+  16px (host body font leak), missing spaces around emoji text nodes, title
+  ~20px wider, content ~8px lower (overlay 946 vs 936 px). Not caused by
+  13313d5 (it only fixed heading text/CSS mirroring); remaining items are old
+  js_front/cart-build/host-bridge gaps this new Rust pipeline replaces.

@@ -49,6 +49,7 @@ pub mod lua_lex;
 pub mod lua_link;
 pub mod host_parse;
 pub mod ir;
+pub mod js_parse;
 pub mod laws;
 pub mod lower;
 pub mod mangle;
