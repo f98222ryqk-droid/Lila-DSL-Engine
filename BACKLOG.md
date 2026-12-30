@@ -29,6 +29,7 @@ the named slice.
 - [x] D1b — nested Lua function child symbols in `lilac lsp` document symbols (D1a gap found by C4); gate update; docs. Merged `dd27f4b`.
 - [x] A9 — fix the stale `test_export.sh` Wasm pin to the measured default `game.wasm` and ignore `.lilacache/` in root `.gitignore`. Follow-up after D3. Merged `5a30c0e`.
 - [x] A10 — static `web/hardware.html` page that reports the real device, graphics hardware and a pinned cart run on whoever opens it; local static Playwright gate with `--sabotage`. Merged `8870bf0`.
+- [ ] A13 — stale prebuilt refresh (needs Sanad approval): `web/lila.wasm` / `runtime/wasm.wasm` are committed at 1,179,195 B and a rebuild of the same `30376af` source is 1,193,786 B, so the shipped Wasm is 14,591 B smaller than its own source; `runtime/runner` is also not reproducible (14,792,600 B committed vs 14,999,576 B rebuilt with the E10.3c loader). Refresh the binaries and pins only after Sanad approves; leave all pins untouched until then.
 
 ## Lane B — Agent B
 
