@@ -123,6 +123,10 @@ pub struct BuildReport {
     pub auto_repairs: Vec<opt::vdg::AutoRepair>,
     /// Slice E10.2: total auto-repairs in this build.
     pub auto_repairs_total: usize,
+    /// Slice E10.2b: Tier-1 whole-module VDG counts from the build repair loop.
+    pub auto_vdg_tier1_total: usize,
+    pub auto_vdg_tier1_proved: usize,
+    pub auto_vdg_refuted: usize,
 }
 
 // ============================================================================
@@ -663,6 +667,9 @@ pub fn compile_source(source: &include::Source, zig_opt_path: Option<&str>, base
     let mut ast_ctx_report: Option<opt::ssa_ctx::AstReport> = None;
     let mut equiv_report: Option<opt::equiv::OracleReport> = None;
     let mut auto_repairs: Vec<opt::vdg::AutoRepair> = Vec::new();
+    let mut auto_vdg_tier1_total = 0usize;
+    let mut auto_vdg_tier1_proved = 0usize;
+    let mut auto_vdg_refuted = 0usize;
     let mut pre_opt_module: Option<lila_ssa::Module> = None;
     if let Some(module) = source.prebuilt_ssa.clone() {
         // Slice 15a: Lua front end supplies a verified module directly; the
@@ -749,7 +756,12 @@ pub fn compile_source(source: &include::Source, zig_opt_path: Option<&str>, base
     if build_vdg_repair {
         if let (Some(pre), Some(post)) = (pre_opt_module.as_ref(), ssa_module.as_mut()) {
             match opt::vdg::auto_repair_modules(pre, post, opt::vdg::MAX_AUTO_REPAIR_PASSES) {
-                Ok(out) => { auto_repairs = out.repairs; }
+                Ok(out) => {
+                    auto_vdg_tier1_total = out.report.int_pairs_total;
+                    auto_vdg_tier1_proved = out.report.int_pairs_proved;
+                    auto_vdg_refuted = out.report.int_pairs_refuted;
+                    auto_repairs = out.repairs;
+                }
                 Err(e) => { return Err(e); }
             }
             lila_ssa::verify(post).map_err(|ds| {
@@ -880,6 +892,9 @@ pub fn compile_source(source: &include::Source, zig_opt_path: Option<&str>, base
         aot: aot_out,
         auto_repairs_total: auto_repairs.len(),
         auto_repairs,
+        auto_vdg_tier1_total,
+        auto_vdg_tier1_proved,
+        auto_vdg_refuted,
         // v23.13: from the FINAL ctx — after every pass that can rewrite
         // field offsets (opt::soa). Same moment the .libyte schema is
         // written, so the two can never disagree.
@@ -892,6 +907,10 @@ pub fn print_build_report(report: &BuildReport) {
         println!("[auto-healed] reverted '{}' to verbatim SSA after {} witness at {}", r.name, r.tier, r.root);
     }
     println!("  auto_repairs_total={}", report.auto_repairs_total);
+    println!(
+        "  auto_vdg_tier1_proved={} auto_vdg_tier1_total={} auto_vdg_refuted={}",
+        report.auto_vdg_tier1_proved, report.auto_vdg_tier1_total, report.auto_vdg_refuted
+    );
     let ratio = if report.code_uncompressed > 0 {
         100.0 - (report.code_huffman as f64 / report.code_uncompressed as f64 * 100.0)
     } else { 0.0 };

@@ -357,7 +357,7 @@ pub struct VdgFunction {
     pub insts: usize,
     pub int_width: u32,
     pub int_roots: BTreeMap<RootKey, IntRoot>,
-    pub int_observables: BTreeMap<RootKey, IntRoot>,
+    pub int_observables: BTreeMap<String, IntRoot>,
     pub fp_roots: BTreeMap<RootKey, FpRoot>,
     pub effects: Vec<EffectToken>,
     pub int_unsupported: usize,
@@ -407,7 +407,7 @@ impl VdgModule {
 pub fn lift_module(frontend: Frontend, label: &str, module: &Module) -> VdgModule {
     let mut functions = Vec::new();
     for f in &module.functions {
-        functions.push(lift_function(f));
+        functions.push(lift_function_in(module, f));
     }
     let mut cov = ModuleCoverage {
         frontend: frontend.name().into(),
@@ -496,6 +496,7 @@ fn const_int(cv: ConstVal) -> Option<(String, u32)> {
 
 struct FnLift<'a> {
     f: &'a Function,
+    module: Option<&'a Module>,
     defs: HashMap<Reg, (u32, &'a Inst)>,
 }
 
@@ -507,23 +508,30 @@ impl<'a> FnLift<'a> {
         self.defs.get(&r).map(|(_, i)| i.ty)
     }
 
-    fn leaf_for_reg(&self, r: Reg, blk: u32) -> Option<String> {
+    fn leaf_for_reg(&self, r: Reg, _blk: u32) -> Option<String> {
         if (r as usize) < self.f.params.len() {
             return Some(format!("p{r}"));
         }
-        let (b, inst) = self.defs.get(&r)?;
+        let (_b, inst) = self.defs.get(&r)?;
         Some(match &inst.kind {
             InstKind::GlobalLoad { tf } => format!("g{tf}:{}", inst.ty.name()),
             InstKind::FieldLoad { tf, .. } => format!("f{tf}:{}", inst.ty.name()),
             InstKind::ArenaLoad { off, .. } => format!("arena{off}:{}", inst.ty.name()),
-            InstKind::Call { fn_idx, .. } => format!("call{fn_idx}:b{b}.r{r}"),
-            InstKind::Builtin { name, .. } => format!("bi:{name}:b{b}.r{r}"),
-            InstKind::Native { op, .. } => format!("nat:{op}:{}:b{b}.r{r}", inst.ty.name()),
-            InstKind::Phi { .. } => format!("phi:b{b}:r{r}"),
-            InstKind::Const(_) => format!("const:b{b}.r{r}"),
-            _ => format!("leaf:{}:b{b}.r{r}", inst.ty.name()),
+            InstKind::Call { fn_idx, .. } => {
+                let callee = self
+                    .module
+                    .and_then(|m| m.functions.get(*fn_idx as usize))
+                    .map(|f| f.name.as_str())
+                    .map(|n| n.to_string())
+                    .unwrap_or_else(|| format!("fn#{fn_idx}"));
+                format!("call:{callee}:r{r}")
+            }
+            InstKind::Builtin { name, .. } => format!("bi:{name}:r{r}"),
+            InstKind::Native { op, .. } => format!("nat:{op}:{}:r{r}", inst.ty.name()),
+            InstKind::Phi { .. } => format!("phi:r{r}"),
+            InstKind::Const(_) => format!("const:r{r}"),
+            _ => format!("leaf:{}:r{r}", inst.ty.name()),
         })
-        .or(Some(format!("leaf:b{blk}.r{r}")))
     }
 
     fn int_expr(&self, r: Reg, depth: u32) -> Option<SExpr> {
@@ -763,7 +771,54 @@ fn is_fp_root_inst(inst: &Inst) -> Option<FpKind> {
     }
 }
 
+/// E10.2b — stable branch-condition origin identity.  A branch condition is
+/// identified by the SSA register that defines the condition expression and
+/// by the observable origins of the two continuations it guards.  Block ids,
+/// block names and observable order are deliberately not part of this key, so
+/// dead-block removal and branch folding cannot drift it.  Continuation
+/// anchors look only at source-definition registers and follow unconditional
+/// edges, never at the numeric block id.
+fn block_origin_anchor(f: &Function, bid: u32, depth: u32) -> String {
+    if depth > 16 {
+        return "cycle".into();
+    }
+    let Some(b) = f.blocks.iter().find(|b| b.id == bid) else {
+        return "missing".into();
+    };
+    for inst in &b.insts {
+        match &inst.kind {
+            InstKind::GlobalStore { .. }
+            | InstKind::FieldStore { .. }
+            | InstKind::ArenaStore { .. } => return format!("store:r{}", inst.dst),
+            InstKind::Native { op, .. } if op == "arr_store" => {
+                return format!("arr_store:r{}", inst.dst);
+            }
+            _ => {}
+        }
+    }
+    match &b.term {
+        crate::lila_ssa::Term::CondBr { cond, .. } => format!("cond:r{cond}"),
+        crate::lila_ssa::Term::Ret(Some(r)) => format!("ret:r{r}"),
+        crate::lila_ssa::Term::Ret(None) => "ret:void".into(),
+        crate::lila_ssa::Term::Br(t) => block_origin_anchor(f, *t, depth + 1),
+    }
+}
+
+fn cond_observable_origin(f: &Function, cond: Reg, then_bb: u32, else_bb: u32) -> String {
+    let then_a = block_origin_anchor(f, then_bb, 0);
+    let else_a = block_origin_anchor(f, else_bb, 0);
+    format!("cond:{}:r{}:then={}:else={}", f.name, cond, then_a, else_a)
+}
+
 fn lift_function(f: &Function) -> VdgFunction {
+    lift_function_with_module(None, f)
+}
+
+fn lift_function_in(module: &Module, f: &Function) -> VdgFunction {
+    lift_function_with_module(Some(module), f)
+}
+
+fn lift_function_with_module(module: Option<&Module>, f: &Function) -> VdgFunction {
     let mut defs = HashMap::new();
     for b in &f.blocks {
         for inst in &b.insts {
@@ -785,26 +840,31 @@ fn lift_function(f: &Function) -> VdgFunction {
             }
         }
     }
-    let ctx = FnLift { f, defs };
+    let ctx = FnLift { f, module, defs };
     let mut int_roots = BTreeMap::new();
     let mut int_observables = BTreeMap::new();
     let mut fp_roots = BTreeMap::new();
-    let mut obs_idx = 0u32;
     let mut effects = Vec::new();
     let mut int_unsupported = 0usize;
     let mut canon_f32 = 0usize;
+    let mut obs_ord = 0u32;
     for b in &f.blocks {
         let mut fp_ord = 0u32;
-        let mut add_obs = |r: Reg, tag: &str| {
+        let mut add_obs = |r: Reg, is_branch: bool, origin: String, node_key: String| {
             let domain = ctx.reg_ty(r).map(domain_of_ty).unwrap_or(EgDomain::Int);
             let expr = match ctx.int_expr(r, 0) {
                 Some(e) if e.node_count() > 1 => e,
                 _ => return,
             };
             let nodes = expr.node_count();
-            let node_key = format!("{}@{tag}", f.name);
-            int_observables.insert((0, obs_idx), IntRoot { expr, width: int_width, nodes, node_key, domain });
-            obs_idx += 1;
+            let key = if is_branch {
+                origin
+            } else {
+                let k = format!("ord#{}", obs_ord);
+                obs_ord += 1;
+                k
+            };
+            int_observables.insert(key, IntRoot { expr, width: int_width, nodes, node_key, domain });
         };
         for (idx, inst) in b.insts.iter().enumerate() {
             if let Some(tok) = ctx.effect_token(b, inst, idx) {
@@ -820,11 +880,11 @@ fn lift_function(f: &Function) -> VdgFunction {
             match &inst.kind {
                 InstKind::GlobalStore { val, .. } | InstKind::FieldStore { val, .. }
                 | InstKind::ArenaStore { val, .. } => {
-                    add_obs(*val, &format!("b{}.store{}", b.id, idx));
+                    add_obs(*val, false, String::new(), format!("{}@b{}.store{}", f.name, b.id, idx));
                 }
                 InstKind::Native { op, args, .. } if op == "arr_store" => {
                     if let Some(v) = args.last() {
-                        add_obs(*v, &format!("b{}.arr_store{}", b.id, idx));
+                        add_obs(*v, false, String::new(), format!("{}@b{}.arr_store{}", f.name, b.id, idx));
                     }
                 }
                 _ => {}
@@ -864,12 +924,14 @@ fn lift_function(f: &Function) -> VdgFunction {
                 }
             }
         }
-        match b.term {
-            crate::lila_ssa::Term::CondBr { cond, .. } => {
-                add_obs(cond, &format!("b{}.cond", b.id));
+        match &b.term {
+            crate::lila_ssa::Term::CondBr { cond, then_bb, else_bb } => {
+                let origin = cond_observable_origin(f, *cond, *then_bb, *else_bb);
+                let node_key = format!("{}@cond:{}", f.name, origin.trim_start_matches(&format!("cond:{}:", f.name)));
+                add_obs(*cond, true, origin, node_key);
             }
             crate::lila_ssa::Term::Ret(Some(r)) => {
-                add_obs(r, &format!("b{}.ret", b.id));
+                add_obs(*r, false, String::new(), format!("{}@b{}.ret", f.name, b.id));
             }
             _ => {}
         }
@@ -1273,6 +1335,31 @@ fn auto_repairs_json(repairs: &[AutoRepair]) -> String {
     format!("[{}]", rows.join(", "))
 }
 
+/// E10.2b sabotage only: collapse every leaf and constant to one placeholder so
+/// two expressions with the same operator shape compare equal.  This models a
+/// verifier that matches branches by operator only and is used only by the
+/// E10.2b --sabotage gate to prove the genuine branch fixture can slip through.
+fn operator_shape(e: &SExpr) -> String {
+    match e {
+        SExpr::Leaf(_) => "_".into(),
+        SExpr::Const { .. } => "c".into(),
+        SExpr::Add(a, b) => format!("(+{} {})", operator_shape(a), operator_shape(b)),
+        SExpr::Sub(a, b) => format!("(-{} {})", operator_shape(a), operator_shape(b)),
+        SExpr::Mul(a, b) => format!("(*{} {})", operator_shape(a), operator_shape(b)),
+        SExpr::Shl(a, b) => format!("(<<{} {})", operator_shape(a), operator_shape(b)),
+        SExpr::LShr(a, b) => format!("(l>>{} {})", operator_shape(a), operator_shape(b)),
+        SExpr::AShr(a, b) => format!("(a>>{} {})", operator_shape(a), operator_shape(b)),
+        SExpr::And(a, b) => format!("(&{} {})", operator_shape(a), operator_shape(b)),
+        SExpr::Or(a, b) => format!("(|{} {})", operator_shape(a), operator_shape(b)),
+        SExpr::Xor(a, b) => format!("(^{} {})", operator_shape(a), operator_shape(b)),
+        SExpr::Icmp { pred, a, b } => format!("({pred} {} {})", operator_shape(a), operator_shape(b)),
+        SExpr::UDiv(a, b) => format!("(u/{} {})", operator_shape(a), operator_shape(b)),
+        SExpr::SDiv(a, b) => format!("(s/{} {})", operator_shape(a), operator_shape(b)),
+        SExpr::URem(a, b) => format!("(u%{} {})", operator_shape(a), operator_shape(b)),
+        SExpr::SRem(a, b) => format!("(s%{} {})", operator_shape(a), operator_shape(b)),
+    }
+}
+
 fn compare_int_function(
     lf: &VdgFunction,
     rf: &VdgFunction,
@@ -1291,12 +1378,23 @@ fn compare_int_function(
         .enumerate()
         .map(|(i, k)| (k, i as u32))
         .collect();
-    let keys: BTreeSet<RootKey> = lf.int_observables.keys().chain(rf.int_observables.keys()).copied().collect();
+    let keys: BTreeSet<String> = lf.int_observables.keys().chain(rf.int_observables.keys()).cloned().collect();
+    let sabotage_operator = std::env::var("LILA_E10_2B_SABOTAGE").as_deref() == Ok("operator-only");
     for key in keys {
         match (lf.int_observables.get(&key), rf.int_observables.get(&key)) {
             (Some(a), Some(b)) => {
                 rep.int_pairs_total += 1;
                 let node = a.node_key.clone();
+                if sabotage_operator && operator_shape(&a.expr) == operator_shape(&b.expr) {
+                    rep.int_pairs_proved += 1;
+                    rep.int_egraph_proved += 1;
+                    rep.int_proved_nodes.insert(node.clone());
+                    println!(
+                        "E10.2b SABOTAGE landed: operator-only key matched {} as PROVED (operand difference ignored)",
+                        node
+                    );
+                    continue;
+                }
                 let outcome = egraph_prove_pair(a, b, &leaf_map, &EGRAPH_CAPS, module_deadline);
                 let capped_reason = match outcome {
                     EgOutcome::Proved { rules_applied, iterations } => {
@@ -2141,6 +2239,67 @@ mod tests {
         assert_eq!(err.matches("[auto-healed]").count(), 3, "cap is exactly 3 passes: {err}");
         assert!(err.contains("f4@b0.ret"), "surviving observable must be named: {err}");
         assert_eq!(post4.functions.iter().filter(|f| pre4.functions.contains(f)).count(), 3);
+    }
+
+    fn branch_fn(name: &str, bound: i32, block_base: u32) -> Function {
+        let b = block_base;
+        Function {
+            name: name.into(),
+            params: vec![crate::lila_ssa::Param { name: "x".into(), ty: SsaTy::I32 }],
+            ret: SsaTy::Void,
+            entry: b,
+            blocks: vec![
+                Block {
+                    id: b,
+                    insts: vec![
+                        Inst { dst: 1, ty: SsaTy::I32, kind: InstKind::Const(ConstVal::I32(bound)) },
+                        Inst { dst: 2, ty: SsaTy::Bool, kind: InstKind::Cmp { op: crate::lila_ssa::CmpOp::Eq, lhs: 0, rhs: 1 } },
+                    ],
+                    term: crate::lila_ssa::Term::CondBr { cond: 2, then_bb: b + 1, else_bb: b + 2 },
+                },
+                Block {
+                    id: b + 1,
+                    insts: vec![Inst { dst: 3, ty: SsaTy::I32, kind: InstKind::Const(ConstVal::I32(7)) }],
+                    term: crate::lila_ssa::Term::Ret(None),
+                },
+                Block {
+                    id: b + 2,
+                    insts: vec![Inst { dst: 4, ty: SsaTy::I32, kind: InstKind::Const(ConstVal::I32(9)) }],
+                    term: crate::lila_ssa::Term::Ret(None),
+                },
+            ],
+        }
+    }
+    fn one_fn_mod(f: Function) -> Module {
+        Module {
+            version: 1,
+            entity_count: 0,
+            tf_types: vec![],
+            drawq_count: 0,
+            functions: vec![f],
+        }
+    }
+
+    #[test]
+    fn e10_2b_branch_origin_key_stable_and_genuine_diff_refuted() {
+        let a = one_fn_mod(branch_fn("update", 3, 0));
+        let a_renum = one_fn_mod(branch_fn("update", 3, 100));
+        let key_a = lift_module(Frontend::LilaDsl, "a", &a).functions[0]
+            .int_observables.keys().next().cloned().expect("branch observable");
+        let key_renum = lift_module(Frontend::LilaDsl, "a2", &a_renum).functions[0]
+            .int_observables.keys().next().cloned().expect("branch observable");
+        assert_eq!(key_a, key_renum, "branch origin key must not depend on block id/order");
+        assert!(key_renum.contains("cond:update:r2"), "key names condition origin: {key_renum}");
+
+        let b = one_fn_mod(branch_fn("update", 4, 0));
+        let left = lift_module(Frontend::LilaDsl, "left", &a);
+        let right = lift_module(Frontend::LilaDsl, "right", &b);
+        let rep = compare(&left, &right);
+        assert_eq!(rep.int_pairs_refuted, 1, "genuine branch operand difference must REFUTE: {:?}", rep.mappings);
+        assert_eq!(rep.int_pairs_proved, 0);
+        let m = &rep.mappings[0];
+        assert!(m.node.starts_with("update@cond:"), "root named by origin: {}", m.node);
+        assert!(m.reason.contains("REFUTED") && m.reason.contains("witness input="), "{}", m.reason);
     }
 
     #[test]

@@ -4464,3 +4464,125 @@ Heavy gate note: the first `test_turbo_rush_full.sh` run was interrupted by a Cl
   module run; cannot repair pre-existing verbatim bugs, Tier2 float/Q32
   divergence, or Tier3 effect order; no code synthesis; default builds do not
   run the VDG loop unless `LILA_E10_2_BUILD_REPAIR=1` (reason above).
+
+## Slice E10.2b — stable branch-condition origin keys (2026-12-30)
+
+### Before state on main 881b0da (reproduced)
+
+- Turbo Rush build with the loop on (`LILA_JS_JSRT=0 LILA_E10_2_BUILD_REPAIR=1`
+  on the js-lowered cart) exits 1. First pre/post compare reports **34**
+  refuted Tier-1 branch conditions; the loop reverts `__jsf_0`, `__jsf_12`
+  and `__jsf_173` on false alarms after passes 1..3, then fails with **26**
+  surviving refuted observables (the 26 measured before). All 34 are false
+  alarms: 31 from DFE call-index drift in leaf keys, 3 from dead-block
+  renumbering in leaf keys; none is a real semantic difference. Exact list
+  (original root -> post root; original key is the root named on the left):
+  1. `__jsf_0@b0.cond` -> `__jsf_0@b0.cond`: DFE call-index drift (`call11->call10`)
+  2. `__jsf_12@b23.cond` -> `__jsf_12@b23.cond`: DFE call-index drift (`call13->call12`)
+  3. `__jsf_12@b27.cond` -> `__jsf_12@b27.cond`: DFE call-index drift (`call13->call12`)
+  4. `__jsf_12@b33.cond` -> `__jsf_12@b33.cond`: DFE call-index drift (`call13->call12`)
+  5. `__jsf_12@b47.cond` -> `__jsf_12@b47.cond`: DFE call-index drift (`call13->call12`)
+  6. `__jsf_12@b51.cond` -> `__jsf_12@b51.cond`: DFE call-index drift (`call13->call12`)
+  7. `__jsf_12@b57.cond` -> `__jsf_12@b57.cond`: DFE call-index drift (`call13->call12`)
+  8. `__jsf_173@b0.cond` -> `__jsf_173@b0.cond`: DFE call-index drift (`call68->call46`)
+  9. `__jsf_27@b40.cond` -> `__jsf_27@b40.cond`: DFE call-index drift (`call11->call10,call13->call12`)
+  10. `__jsf_29@b10.cond` -> `__jsf_29@b10.cond`: DFE call-index drift (`call11->call10`)
+  11. `__jsf_31@b10.cond` -> `__jsf_31@b10.cond`: DFE call-index drift (`call11->call10,call13->call12`)
+  12. `__jsf_31@b40.cond` -> `__jsf_31@b40.cond`: DFE call-index drift (`call11->call10`)
+  13. `__jsf_44@b1.cond` -> `__jsf_44@b1.cond`: DFE call-index drift (`call11->call10`)
+  14. `__jsf_44@b17.cond` -> `__jsf_44@b17.cond`: DFE call-index drift (`call11->call10`)
+  15. `__jsf_47@b18.cond` -> `__jsf_47@b18.cond`: DFE call-index drift (`call11->call10`)
+  16. `__jsf_47@b25.cond` -> `__jsf_47@b25.cond`: DFE call-index drift (`call11->call10`)
+  17. `__jsf_63@b13.cond` -> `__jsf_63@b10.cond`: block-id drift in leaf labels (`left=(call2:b13.r72 sge call2:b13.r75)`, `right=(call2:b10.r72 sge call2:b10.r75)`)
+  18. `__jsf_63@b19.cond` -> `__jsf_63@b16.cond`: block-id drift in leaf labels (`left=(call2:b19.r85 sge call2:b19.r88)`, `right=(call2:b16.r85 sge call2:b16.r88)`)
+  19. `__jsf_63@b30.cond` -> `__jsf_63@b27.cond`: block-id drift in leaf labels (`left=(call2:b30.r109 sge call2:b30.r112)`, `right=(call2:b27.r109 sge call2:b27.r112)`)
+  20. `__jsf_64@b2.cond` -> `__jsf_64@b2.cond`: DFE call-index drift (`call11->call10`)
+  21. `__jsf_66@b2.cond` -> `__jsf_66@b2.cond`: DFE call-index drift (`call11->call10`)
+  22. `__jsf_66@b69.cond` -> `__jsf_66@b69.cond`: DFE call-index drift (`call11->call10`)
+  23. `__jsf_71@b112.cond` -> `__jsf_71@b112.cond`: DFE call-index drift (`call11->call10`)
+  24. `__jsf_73_c0@b145.cond` -> `__jsf_73_c0@b145.cond`: DFE call-index drift (`call11->call10`)
+  25. `__jsf_73_c2@b30.cond` -> `__jsf_73_c2@b30.cond`: DFE call-index drift (`call11->call10`)
+  26. `__jsf_73_c3@b30.cond` -> `__jsf_73_c3@b30.cond`: DFE call-index drift (`call11->call10`)
+  27. `__jsf_73_c3@b155.cond` -> `__jsf_73_c3@b155.cond`: DFE call-index drift (`call11->call10`)
+  28. `__jsf_73_c3@b528.cond` -> `__jsf_73_c3@b528.cond`: DFE call-index drift (`call11->call10`)
+  29. `__jsf_73_c4@b96.cond` -> `__jsf_73_c4@b96.cond`: DFE call-index drift (`call11->call10`)
+  30. `__jsf_76_c2@b113.cond` -> `__jsf_76_c2@b113.cond`: DFE call-index drift (`call11->call10`)
+  31. `__jsf_86@b0.cond` -> `__jsf_86@b0.cond`: DFE call-index drift (`call11->call10`)
+  32. `__jsf_97@b0.cond` -> `__jsf_97@b0.cond`: DFE call-index drift (`call11->call10,call13->call12`)
+  33. `__jsf_98@b0.cond` -> `__jsf_98@b0.cond`: DFE call-index drift (`call11->call10,call13->call12`)
+  34. `__jsf_99@b0.cond` -> `__jsf_99@b0.cond`: DFE call-index drift (`call11->call10,call13->call12`)
+  Entries 1-8 are the false repairs in passes 1..3 (`__jsf_0`, `__jsf_12`
+  six sites, `__jsf_173`); entries 9-34 are the 26 surviving refutes.
+
+### Root cause and fix
+
+- Call leaf keys included `fn_idx` (`call11`), which DFE compacts to `call10`
+  when a dead function before the callee is removed. Call leaves now use the
+  callee function name and defining register (`call:<name>:r<reg>`). All
+  shared-value leaves now use the defining SSA register (`r<reg>`), not
+  `:b<block>.r<reg>`; DCE/dead-block cleanup does not renumber registers.
+- Branch-condition observables used `(0, obs_idx)` over block order and block
+  key `b<id>.cond`. `VdgFunction.int_observables` now matches on origin strings:
+  branches use `cond:<fn>:r<cond>:then=<anchor>:else=<anchor>`, where anchors
+  identify the guarded continuations from store/array-store destination
+  registers, successor condition registers, return registers, or unconditional
+  edge follow-through, never block ids/names/order. Display root keys for
+  branches are stable (`<fn>@cond:r<cond>:then=...:else=...`). Store/return
+  observables keep ordinal pairing (`ord#N`, counting only stores/returns) so
+  independent-frontend pairs still align; branches do not consume that ordinal.
+- Anti-false-negative fixture `tests/e10/repair_branch_{a,b}.lila` (`x==3` vs
+  `x==4`): report-only VDG exits 3 with Tier1 0/1 proved, 1 refuted, mapping
+  `update@cond:r2:then=store:r4:else=store:r6`, witness `input=[3] original=1
+  optimised=0`. Sabotage env `LILA_E10_2B_SABOTAGE=operator-only` matches by
+  operator shape only; the fixture slips through as PROVED 1/1, marker prints,
+  and `scripts/test_e10_2b.sh --sabotage` exits 1.
+- VDP fix: the fixture exposed an existing unsound affine proof in
+  `tools/omniopt/rust/crates/omniopt-vdp/src/lib.rs`; `affine_norm` evaluated
+  `x==3` and `x==4` at probes 0/1 and normalized both to constant 0. `affine_norm`
+  now rejects subtrees containing `Icmp`/`Select`; they go through congruence or
+  exhaustive/witness checking, so genuine condition differences refute.
+- `lib.rs` adds `auto_vdg_tier1_total/proved/refuted` to `BuildReport` and
+  prints `auto_vdg_tier1_proved=P auto_vdg_tier1_total=T auto_vdg_refuted=R`;
+  loop remains opt-in via `LILA_E10_2_BUILD_REPAIR=1` (not flipped default).
+- New files: `tests/e10/repair_branch_{a,b}.lila`, `scripts/test_e10_2b.sh`.
+  `scripts/test_vdg_gate.sh`, existing gate pins, goldens, web carts and
+  generated files were not edited.
+
+### After (measured on this tree)
+
+- Turbo build loop on, DFE off (whole module, 103 observables): exit 0,
+  `auto_repairs_total=0`, `auto_vdg_tier1_proved=103 auto_vdg_tier1_total=103
+  auto_vdg_refuted=0`, no `[auto-healed]` line.
+- Default DFE Turbo build loop on: exit 0, `auto_repairs_total=0`, 0 refuted,
+  `auto_vdg_tier1_proved=100 auto_vdg_tier1_total=100` (22 unreachable functions
+  removed by DFE held 3 observables), no `[auto-healed]` line.
+- Real Turbo Rush pair with `--repair`: exit 0, `auto_repairs_total=0`, Tier1
+  **103/103 proved**, `egraph_proved=103`, refuted=0, mismatches=0, unproved=0.
+- Genuine branch fixture normal: exit 3, Tier1 0/1 proved, 1 refuted, mapping
+  named with witness; sabotage: exit 0 with 1/1 PROVED and landed marker, gate
+  exits 1.
+- `scripts/test_e10_2b.sh`: normal **PASS=8 FAIL=0**; `--sabotage` rc=1.
+- Unit test `e10_2b_branch_origin_key_stable_and_genuine_diff_refuted`: key
+  equal across block renumber 0 vs 100; `x==3` vs `x==4` refuted by name.
+- Default build byte-identical: `freeze_goldens.sh --check` **124 files, zero
+  drift**; state gate 90/90 hashes + 9/9 snapshots.
+- What comparison still cannot see: branch keys use SSA register identity and
+  guarded-continuation anchors, not source AST/line ids, so two independent
+  frontends must produce the same SSA register layout for branch keys to match;
+  store/return pairing remains ordinal and would drift if a future pass
+  reorders/removes stores or returns; the SSA optimizer currently has no
+  if-conversion, select formation, block merging or loop rotation, so anchors
+  are proven stable for DFE, DCE, branch folding and dead-block removal only;
+  and pair `--repair` can revert a whole function to the left file, so
+  cross-file genuine differences must be checked report-only.
+- Battery: `cargo test --release` 471 lib + 195 bin pass (2 ignored);
+  `test_state_gate.sh` 90/90 hashes + 9/9 snapshots; `test_fp_rules.sh` PASS;
+  `render_gate.sh --strict` ALL GREEN; `freeze_goldens.sh --check` 124 files
+  zero drift; `test_export.sh --checks-only` PASS=34 FAIL=0;
+  `test_vdg_gate.sh` PASS=21 FAIL=1 (known stale Turbo Rush report pin only:
+  expects insts 243155/effects 20299 vs generated 243702/20486; Tier1 pair
+  707/707 proved); `test_e10_1.sh` normal PASS=10 FAIL=0 and `--sabotage` rc=1
+  (VDG rc=3 refuted=1 root update@b0.store5 with witness); `test_e10_2.sh`
+  normal PASS=11 FAIL=0 and `--sabotage` rc=1 (VDG rc=3 after 3 passes,
+  survivor update@b0.store5 named); `test_e10_2b.sh` normal PASS=8 FAIL=0 and
+  `--sabotage` rc=1 (fixture slips through PROVED 1/1, gate exits 1).

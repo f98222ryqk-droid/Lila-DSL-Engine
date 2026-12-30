@@ -286,7 +286,8 @@ and the JSON counters:
   can rewrite branch/block structure, so a whole-module VDG compare of those
   two forms is not safe to run on every build (Turbo Rush pre/post showed 26
   false branch-condition refutes); the pair verifier and the E10.2 fixtures
-  compare stable CFGs. `LILA_E10_2_SABOTAGE=no-revert` skips the verbatim
+  compare stable CFGs. Those key drifts are fixed in E10.2b below; the loop
+  stays opt-in in that slice. `LILA_E10_2_SABOTAGE=no-revert` skips the verbatim
   replace and prints a landed marker for the gate sabotage leg.
 - Fixtures: `tests/e10/repair_green_{a,b}.lila` (equivalent `x*(x+1)` vs
   `x*x+x`), `tests/e10/repair_{a,b}.lila` (`x*(x+1)` vs wrong `x*(x-1)`),
@@ -323,6 +324,77 @@ and the JSON counters:
   not PROVED after the revert fails the build. The default build path keeps
   E2's existing auto-repair only; the E10.2 VDG build loop is opt-in as noted
   above.
+
+## E10.2b — stable branch-condition origin keys
+
+- The E10.2 whole-module pre/post comparison had two key drifts, not real
+  semantic differences. (1) DFE compacts function indices and call leaf keys
+  used `call<fn_idx>`, so the same call changed from `call11` to `call10` after
+  dead-function removal. (2) dead-block removal renumbers block ids and call /
+  native / builtin / phi leaf keys included `:b<block>.r<reg>`, so the same
+  call in `__jsf_63` changed from `b13` to `b10`. Branch observable pairing also
+  used a global observable ordinal `(0, obs_idx)` over block traversal order.
+  All 34 first-compare refutes on Turbo Rush were false alarms from those
+  drifts (31 DFE call-index drift, 3 dead-block renumber drift); the loop then
+  falsely reverted `__jsf_0`, `__jsf_12`, and `__jsf_173` and left the 26
+  surviving refutes that blocked making the loop default.
+- Fix: shared-value leaf keys now use the defining SSA register (`r<reg>`,
+  unique per function and stable through DFE, DCE and block cleanup) and calls
+  use the callee function name (`call:<name>:r<reg>`), never a call index or
+  block id. Branch-condition observables are keyed by their origin identity:
+  the condition defining register plus the origin anchors of the two
+  continuations the branch guards (`cond:<fn>:r<cond>:then=<anchor>:else=<anchor>`).
+  Anchors use store/array-store destination registers, successor condition
+  registers, return registers, or follow unconditional edges; they never use
+  block ids, block names, or block order. The displayed branch root key is
+  stable too (`<fn>@cond:r<cond>:then=...:else=...`). Store/return observables
+  keep the previous ordinal pairing so independent-frontend pairs with
+  different register allocations still align; branch conditions do not consume
+  that ordinal, so adding/removing a branch cannot shift store/return pairs.
+- Anti-false-negative proof: `tests/e10/repair_branch_{a,b}.lila` have the same
+  shape but branch on `x == 3` vs `x == 4`. Normal VDG exits 3, Tier1 0/1
+  proved, 1 refuted, and names
+  `update@cond:r2:then=store:r4:else=store:r6` with witness
+  `input=[3] original=1 optimised=0`. The `--sabotage` leg sets
+  `LILA_E10_2B_SABOTAGE=operator-only`: the genuine fixture then reports
+  PROVED 1/1 (operator-only shape match) and `test_e10_2b.sh --sabotage` exits
+  non-zero, proving the fixture catches a key/compare that ignores the operand
+  difference.
+- A pre-existing VDP unsoundness was exposed by that fixture and fixed in
+  `tools/omniopt/rust/crates/omniopt-vdp/src/lib.rs`: `affine_norm` sampled
+  `x == 3` and `x == 4` at 0/1 and saw a sparse 0/1 function as affine constant
+  0, so both sides normalized equal and returned a false `Proved`. Predicate
+  (`Icmp`) and `Select` nodes are now rejected from the affine route; they use
+  congruence or exhaustive/witness evaluation, so genuine branch differences
+  refute.
+- Measured on this tree (base `881b0da`):
+  - Turbo Rush whole-module build with `LILA_E10_2_BUILD_REPAIR=1` and DFE off
+    (so all 103 source observables are in shared functions): exit 0,
+    `auto_repairs_total=0`, 0 refuted, Tier1 **103/103 proved**, no
+    `[auto-healed]` line.
+  - Default DFE Turbo build with the loop on: exit 0, `auto_repairs_total=0`,
+    0 refuted, Tier1 **100/100 proved** (DFE removes 22 unreachable functions
+    that held the other 3 observables); no `[auto-healed]` line.
+  - Real Turbo Rush pair with `--repair`: exit 0, `auto_repairs_total=0`,
+    Tier1 **103/103 proved**, `egraph_proved=103`, refuted=0, unproved=0.
+  - Genuine branch fixture: normal exit 3 with 1 refuted and the named root +
+    witness; `--sabotage` exit 0 with 1/1 PROVED and landed marker, gate exits 1.
+  - `scripts/test_e10_2b.sh`: normal **PASS=8 FAIL=0**; `--sabotage` exits 1.
+  - `scripts/test_vdg_gate.sh`: unchanged, **PASS=21 FAIL=1** on its known
+    stale Turbo Rush report pin (expects insts 243155/effects 20299 vs
+    generated 243702/20486; Tier1 pair still 707/707 proved).
+  - The E10.2 loop stays opt-in (`LILA_E10_2_BUILD_REPAIR=1`); default builds
+    stay byte-identical (goldens 124 files, zero drift).
+- What the comparison still cannot see: branch origin keys use SSA register
+  identity and guarded-continuation anchors, not source line/AST ids, so two
+  independent frontends must produce the same SSA register layout for branch
+  keys to match; store/return pairing is still ordinal and would drift if a
+  future pass removed or reordered stores/returns; the SSA optimizer currently
+  has no if-conversion, select formation, block merging or loop rotation, so
+  anchors are proven stable for DFE, DCE, constant branch folding and
+  dead-block removal only; and pair `--repair` can revert a whole function to
+  the left file, so cross-file genuine semantic differences must be checked
+  with report-only VDG (as the E10.2b fixture gate does).
 
 ## What is not built (not claimed as covered)
 

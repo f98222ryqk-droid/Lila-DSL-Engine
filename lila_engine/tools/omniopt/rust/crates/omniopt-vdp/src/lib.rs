@@ -470,7 +470,29 @@ pub fn prove_equiv(g: &mut Aegraph, ra: NodeId, rb: NodeId, w: u32) -> ProofOutc
 /// affine normal form over the wrapping ring: Σ cᵢ·xᵢ + c₀, with all
 /// coefficients reduced mod 2^w. None = the term is not affine (has a
 /// product of two non-constant terms, or a non-affine op).
+fn has_predicate_node(g: &Aegraph, id: NodeId, seen: &mut [bool]) -> bool {
+    if seen[id as usize] {
+        return false;
+    }
+    seen[id as usize] = true;
+    match &g.arena[id as usize] {
+        DagNode::Icmp(..) | DagNode::Select(..) => true,
+        DagNode::Bin(_, a, b) => {
+            has_predicate_node(g, *a, seen) || has_predicate_node(g, *b, seen)
+        }
+        DagNode::Arg(_) | DagNode::Const(_) => false,
+    }
+}
+
 fn affine_norm(g: &Aegraph, id: NodeId, w: u32) -> Option<Vec<u64>> {
+    // Predicates return a sparse 0/1 value, so the affine probes at 0/1 can
+    // accidentally look linear (e.g. x==3 and x==4 both give 0 at x=0,1).
+    // Predicate and select nodes are not affine over the wrapping ring; let
+    // congruence/exhaustive checks handle them so genuine differences refute.
+    let mut seen = vec![false; g.arena.len()];
+    if has_predicate_node(g, id, &mut seen) {
+        return None;
+    }
     let m = if w >= 64 { u64::MAX } else { (1u64 << w) - 1 };
     let nargs = g.args_seen.max(1) as usize;
     // constant-arg trick: evaluate the term with x0=(1,0,0,…), x1=(0,1,0,…)…

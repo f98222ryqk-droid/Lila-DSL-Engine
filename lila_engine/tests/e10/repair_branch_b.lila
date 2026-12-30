@@ -1,0 +1,9 @@
+game { title: "E10_BRANCH_B" width: 96 height: 64 wrap: false }
+global { x: u16 = 3; d: u16 = 0 }
+fn update() {
+  if (x == 4) {
+    d = 7;
+  } else {
+    d = 9;
+  }
+}
