@@ -1,0 +1,7 @@
+game { title: "E10_REPAIR_BUILD_CAP" width: 96 height: 64 wrap: false }
+global { x: u16 = 3; a: u16 = 1; b: u16 = 1; c: u16 = 1; d: u16 = 1 }
+fn f1() { a = x + (2 + 3); }
+fn f2() { b = x + (2 + 3); }
+fn f3() { c = x + (2 + 3); }
+fn f4() { d = x + (2 + 3); }
+fn update() { call f1(); call f2(); call f3(); call f4(); }

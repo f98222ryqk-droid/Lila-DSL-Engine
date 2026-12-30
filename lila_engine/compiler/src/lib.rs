@@ -745,14 +745,13 @@ pub fn compile_source(source: &include::Source, zig_opt_path: Option<&str>, base
     // verbatim E2 pre-optimisation lowering; each pass reverts only the
     // function owned by the current REFUTED root and re-verifies from scratch.
     // A hard cap of 3 passes fails the build loudly with surviving witnesses.
-    // Opt-in for ordinary builds: `LILA_E10_2_BUILD_REPAIR=1` enables the
-    // static VDG loop for this build. The pair verifier (`lilac vdg --repair`)
-    // is always available; default builds stay byte-for-byte unchanged and do
-    // not pay a whole-module VDG pass.
-    let build_vdg_repair = matches!(
-        std::env::var("LILA_E10_2_BUILD_REPAIR").as_deref(),
-        Ok("1") | Ok("true") | Ok("yes")
-    );
+    // Slice E10.2c: the static VDG loop runs on EVERY build by default. Keep
+    // `LILA_E10_2_BUILD_REPAIR=0` (also `false`/`no`/`off`, case-insensitive)
+    // as the opt-out for a build that must bypass the loop. The pair verifier
+    // (`lilac vdg --repair`) is always available separately.
+    let build_vdg_repair = !std::env::var("LILA_E10_2_BUILD_REPAIR")
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off"))
+        .unwrap_or(false);
     if build_vdg_repair {
         if let (Some(pre), Some(post)) = (pre_opt_module.as_ref(), ssa_module.as_mut()) {
             match opt::vdg::auto_repair_modules(pre, post, opt::vdg::MAX_AUTO_REPAIR_PASSES) {

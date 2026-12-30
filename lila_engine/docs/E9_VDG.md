@@ -287,8 +287,9 @@ and the JSON counters:
   two forms is not safe to run on every build (Turbo Rush pre/post showed 26
   false branch-condition refutes); the pair verifier and the E10.2 fixtures
   compare stable CFGs. Those key drifts are fixed in E10.2b below; the loop
-  stays opt-in in that slice. `LILA_E10_2_SABOTAGE=no-revert` skips the verbatim
-  replace and prints a landed marker for the gate sabotage leg.
+  stays opt-in in that slice (E10.2c below flips it on by default).
+  `LILA_E10_2_SABOTAGE=no-revert` skips the verbatim replace and prints a
+  landed marker for the gate sabotage leg.
 - Fixtures: `tests/e10/repair_green_{a,b}.lila` (equivalent `x*(x+1)` vs
   `x*x+x`), `tests/e10/repair_{a,b}.lila` (`x*(x+1)` vs wrong `x*(x-1)`),
   `tests/e10/repair_cap_{a,b}.lila` (four refuted functions), and
@@ -383,8 +384,9 @@ and the JSON counters:
   - `scripts/test_vdg_gate.sh`: unchanged, **PASS=21 FAIL=1** on its known
     stale Turbo Rush report pin (expects insts 243155/effects 20299 vs
     generated 243702/20486; Tier1 pair still 707/707 proved).
-  - The E10.2 loop stays opt-in (`LILA_E10_2_BUILD_REPAIR=1`); default builds
-    stay byte-identical (goldens 124 files, zero drift).
+  - The E10.2 loop stays opt-in (`LILA_E10_2_BUILD_REPAIR=1`) in E10.2b;
+    default builds stay byte-identical (goldens 124 files, zero drift).
+    E10.2c below flips the loop ON by default and keeps `=0` as the opt-out.
 - What the comparison still cannot see: branch origin keys use SSA register
   identity and guarded-continuation anchors, not source line/AST ids, so two
   independent frontends must produce the same SSA register layout for branch
@@ -395,6 +397,65 @@ and the JSON counters:
   dead-block removal only; and pair `--repair` can revert a whole function to
   the left file, so cross-file genuine semantic differences must be checked
   with report-only VDG (as the E10.2b fixture gate does).
+
+## E10.2c — static VDG repair loop ON by default, opt-out documented
+
+- The default build path now always runs the E10.2 static VDG Tier-1 repair
+  loop; no env var is needed. Keep `LILA_E10_2_BUILD_REPAIR=0` as the opt-out
+  (`false`, `no`, `off` are also accepted, case-insensitive) so a bad build can
+  still be unblocked; `=1` remains accepted as an explicit enable. The pair
+  command `lilac vdg --repair` is unchanged.
+- Verification path: `scripts/test_e10_2c.sh` (normal **PASS=7 FAIL=0**;
+  `--sabotage` exits 1). `tests/e10/repair_build_cap.lila` is a four-function
+  broken build fixture (constant fold sabotage in f1..f4, reached from update).
+- Measured on this tree (base `c71752d`):
+  - Default Turbo build (env unset): exit 0, `auto_repairs_total=0`,
+    `auto_vdg_tier1_proved=100 auto_vdg_tier1_total=100 auto_vdg_refuted=0`,
+    no `[auto-healed]`; cart sha256
+    `0ae891842bbcf9d14c844d7bb82a41862c5706b09ac4b71ae488e87acc9f99a1`.
+  - Opt-out Turbo build (`LILA_E10_2_BUILD_REPAIR=0`): exit 0,
+    `auto_vdg_tier1_proved=0 auto_vdg_tier1_total=0 auto_vdg_refuted=0`, no
+    `[auto-healed]`; byte-identical to the default-on cart (same sha256).
+  - Repairable build fixture (`LILA_SABOTAGE_FOLD=1`, env unset): exit 0,
+    exactly one `[auto-healed] reverted 'update' to verbatim SSA after tier1
+    witness at update@b0.store5`, `auto_repairs_total=1`, final Tier1 1/1
+    PROVED and 0 refuted (re-verified after repair).
+  - Broken four-function build fixture (`LILA_SABOTAGE_FOLD=1`, env unset):
+    exit 1 after exactly 3 `[auto-healed]` lines (f1, f2, f3), error
+    `E10.2 auto-repair failed after 3 passes`, surviving `f4@b0.store5` named
+    with witness `input=[0] original=5 optimised=6`.
+  - Opt-out on the broken fixture (`LILA_E10_2_BUILD_REPAIR=0`): exit 0,
+    `auto_repairs_total=0`, `auto_vdg_tier1_total=0`, no `[auto-healed]` (the
+    loop is skipped; E2 auto-repair still runs as before).
+  - `--sabotage` disables the revert (`LILA_E10_2_SABOTAGE=no-revert`) on the
+    default-on build path: marker prints 3 times, exit 1 after 3 passes,
+    survivor `update@b0.store5` with witness named; gate exits 1.
+- Build cost (same machine, shared VM, same generated Turbo cart, more than one
+  run): before flip 9 runs median **5.9479 s** (range 5.4711-6.9430); after
+  flip 9 runs median **6.2748 s** (range 5.4725-7.4834); interleaved pair
+  median delta **+0.1282 s** (+2.1%), mean +0.0737 s. Same-binary loop ON vs
+  OFF, 12 alternating pairs: ON median **6.0513 s**, OFF median **5.6631 s**;
+  pair median delta **+0.3133 s**, mean +0.1119 s; the compiler's internal
+  timer gives median 5864.6 ms ON vs 5502.1 ms OFF (**+211.8 ms** median,
+  +80.4 ms mean). So the always-on loop has a small real cost (about 0.1-0.3 s
+  wall on a ~5.7-6.0 s Turbo build, ~1-5%), inside shared-VM wall noise but
+  visible in the internal timer. Honest trade-off: every build now pays one
+  whole-module VDG Tier-1 compare and can now fail a build on a natural
+  refute that survives 3 passes (before this could ship on the E2 path); the
+  opt-out is the escape hatch. It cannot catch Tier-2 float/Q32 divergence,
+  Tier-3 effect order, bugs already present in the verbatim lowering, or key
+  drift between independent frontends; it does not synthesize code and reverts
+  whole functions only (max 3 per run), and a repaired root that is not PROVED
+  after revert still fails.
+- Battery: `cargo test --release` 471 lib + 195 bin pass (2 ignored);
+  `test_state_gate.sh` 90/90 hashes + 9/9 snapshots; `test_fp_rules.sh` PASS;
+  `render_gate.sh --strict` ALL GREEN; `freeze_goldens.sh --check` 124 files
+  zero drift; `test_export.sh --checks-only` PASS=34 FAIL=0;
+  `test_vdg_gate.sh` unchanged PASS=21 FAIL=1 (known stale Turbo Rush report
+  pin only; Tier1 707/707); `test_e10_1.sh` 10/0 + sabotage rc=1;
+  `test_e10_2.sh` 11/0 + sabotage rc=1; `test_e10_2b.sh` 8/0 + sabotage rc=1;
+  `test_e10_2c.sh` 7/0 + sabotage rc=1. No golden hashes, rules/opcodes, or
+  existing gate script assertions were changed.
 
 ## What is not built (not claimed as covered)
 

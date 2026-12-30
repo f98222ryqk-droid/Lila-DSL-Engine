@@ -4586,3 +4586,49 @@ Heavy gate note: the first `test_turbo_rush_full.sh` run was interrupted by a Cl
   normal PASS=11 FAIL=0 and `--sabotage` rc=1 (VDG rc=3 after 3 passes,
   survivor update@b0.store5 named); `test_e10_2b.sh` normal PASS=8 FAIL=0 and
   `--sabotage` rc=1 (fixture slips through PROVED 1/1, gate exits 1).
+
+## Slice E10.2c — flips the static VDG repair loop ON by default (2026-12-30)
+
+- `compiler/src/lib.rs`: the E10.2 build loop now runs by default. The env var
+  is an opt-out: `LILA_E10_2_BUILD_REPAIR=0` (case-insensitive `false`, `no`,
+  `off` also accepted) skips the whole-module VDG compare; unset or `1` runs
+  it. The pair verifier (`lilac vdg --repair`) is unchanged.
+- New fixture `tests/e10/repair_build_cap.lila`: four functions f1..f4 reached
+  from update, each with a foldable integer expression; with test-only
+  `LILA_SABOTAGE_FOLD=1` all four refute, so the default build repairs f1..f3
+  and fails after the 3-pass cap naming surviving f4@b0.store5.
+- New gate `scripts/test_e10_2c.sh` (normal PASS=7 FAIL=0): default Turbo build
+  (no env) reports Tier1 100/100 proved, 0 refuted, auto_repairs_total=0, no
+  `[auto-healed]`, and is byte-identical (sha256
+  `0ae891842bbcf9d14c844d7bb82a41862c5706b09ac4b71ae488e87acc9f99a1`) to the
+  opt-out build, which reports `auto_vdg_tier1_total=0`; repairable
+  `repair_build.lila` repairs once (`update@b0.store5`) and re-verifies Tier1
+  1/1; broken `repair_build_cap.lila` exits 1 after exactly 3 `[auto-healed]`
+  lines with surviving `f4@b0.store5` and witness `input=[0] original=5
+  optimised=6`; opt-out completes the broken fixture with total=0 and no
+  `[auto-healed]`. `--sabotage` sets `LILA_E10_2_SABOTAGE=no-revert` on the
+  default-on build: marker lands 3x, build exits 1 after 3 passes naming
+  `update@b0.store5` with witness, gate exits 1.
+- Build cost (same machine, shared VM, same generated Turbo cart):
+  - Before flip (old binary), 9 runs: median 5.9479 s (5.4711-6.9430); after
+    flip (new binary), 9 runs: median 6.2748 s (5.4725-7.4834); interleaved
+    pair median delta +0.1282 s (+2.1%), mean +0.0737 s.
+  - Same-binary loop ON vs OFF, 12 alternating pairs: ON median 6.0513 s, OFF
+    median 5.6631 s; pair median delta +0.3133 s, mean +0.1119 s; internal
+    compiler timer median 5864.6 ms ON vs 5502.1 ms OFF (+211.8 ms median,
+    +80.4 ms mean). Honest trade-off: the loop adds about 0.1-0.3 s wall
+    (~1-5%) on a ~5.7-6.0 s Turbo build; every build now pays one whole-module
+    VDG Tier-1 compare and can fail loudly on a natural refute after 3 passes
+    instead of shipping it on the E2 path. Opt-out unblocks such a build. It
+    still cannot catch Tier-2 float/Q32 divergence, Tier-3 effect order,
+    verbatim-lowering bugs, or independent-frontend key drift; it reverts
+    whole functions only (max 3) and never synthesizes code.
+- Battery on branch: `cargo test --release` 471 lib + 195 bin pass (2 ignored);
+  `test_state_gate.sh` 90/90 hashes + 9/9 snapshots; `test_fp_rules.sh` PASS;
+  `render_gate.sh --strict` ALL GREEN; `freeze_goldens.sh --check` 124 files
+  zero drift; `test_export.sh --checks-only` PASS=34 FAIL=0;
+  `test_vdg_gate.sh` unchanged PASS=21 FAIL=1 (known stale Turbo Rush pin
+  only; Tier1 707/707); `test_e10_1.sh` 10/0 + sabotage rc=1; `test_e10_2.sh`
+  11/0 + sabotage rc=1; `test_e10_2b.sh` 8/0 + sabotage rc=1;
+  `test_e10_2c.sh` 7/0 + sabotage rc=1. No golden hashes, existing gate
+  assertions, rules/opcodes, or other lanes' rows were changed.
