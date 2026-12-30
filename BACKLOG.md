@@ -28,7 +28,7 @@ the named slice.
 - [x] A8 — frontend check: AI-directed code generation path uses the same verifier and gates; record any gap as a new slice. Day 4. Merged `7a794ee`.
 - [x] D1b — nested Lua function child symbols in `lilac lsp` document symbols (D1a gap found by C4); gate update; docs. Merged `dd27f4b`.
 - [x] A9 — fix the stale `test_export.sh` Wasm pin to the measured default `game.wasm` and ignore `.lilacache/` in root `.gitignore`. Follow-up after D3. Merged `5a30c0e`.
-- [ ] A10 — static `web/hardware.html` page that reports the real device, graphics hardware and a pinned cart run on whoever opens it; local static Playwright gate with `--sabotage`.
+- [x] A10 — static `web/hardware.html` page that reports the real device, graphics hardware and a pinned cart run on whoever opens it; local static Playwright gate with `--sabotage`. Merged `8870bf0`.
 
 ## Lane B — Agent B
 
