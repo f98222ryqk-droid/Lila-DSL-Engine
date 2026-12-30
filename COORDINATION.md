@@ -18,4 +18,4 @@ Claim format (one row, same fields everywhere):
 |---|---|---|---|---|
 | E10.2c | agent/E10.2c | Agent-A | DONE | lila_engine/compiler/src/lib.rs, lila_engine/tests/e10/repair_build_cap.lila, lila_engine/scripts/test_e10_2c.sh, lila_engine/docs/E9_VDG.md, lila_engine/WORKLOG.md, COORDINATION.md |
 | E10.3a | agent/E10.3a | Agent-A | DONE | lila_engine/runtime/src/q32_fast.zig, lila_engine/runtime/src/q32_fast_probe.zig, lila_engine/scripts/test_e10_3a.sh, lila_engine/docs/Q32_FAST_E10_3A.md, lila_engine/WORKLOG.md, COORDINATION.md |
-| E10.3b | agent/E10.3b | Agent-A | IN_PROGRESS | lila_engine/compiler/src/opt/q32_storage.rs, lila_engine/compiler/src/opt/mod.rs, lila_engine/compiler/examples/e10_3b_probe.rs, lila_engine/scripts/test_e10_3b.sh, lila_engine/docs/Q32_STORAGE_E10_3B.md, lila_engine/WORKLOG.md, COORDINATION.md |
+| E10.3b | agent/E10.3b | Agent-A | DONE | lila_engine/compiler/src/opt/q32_storage.rs, lila_engine/compiler/src/opt/mod.rs, lila_engine/compiler/examples/e10_3b_probe.rs, lila_engine/scripts/test_e10_3b.sh, lila_engine/docs/Q32_STORAGE_E10_3B.md, lila_engine/WORKLOG.md, COORDINATION.md |
