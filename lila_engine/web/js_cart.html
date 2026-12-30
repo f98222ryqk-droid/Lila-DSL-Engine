@@ -91,10 +91,26 @@ const ERR_NAMES = {
 const q = new URLSearchParams(location.search);
 const compareMode = q.get("compare") === "1";
 const cartUrl = q.get("cart") || "game.libyte";
-// E10.4b: ?fastmath=1 selects the opt-in wasm with the E10.4 pure-f32
-// sin/cos/tan/atan2/exp/log kernels and enables the runtime switch before
-// lila_init(). Default/off loads the same wasm bytes as before.
-const fastmathRequested = q.get("fastmath") === "1";
+// E10.4b: ?fastmath=1 selects the opt-in wasm and enables all six E10.4
+// pure-f32 kernels; ?fastmath=sin,cos,t... enables only the named kernels.
+// Default/off loads the same wasm bytes as before.
+const FM_KERNELS = ["sin", "cos", "tan", "atan2", "exp", "log"];
+const fastmathParam = q.get("fastmath");
+let fastmathMask = 0;
+const fastmathBad = [];
+if (fastmathParam === "1") fastmathMask = 0x3F;
+else if (fastmathParam) {
+  for (const raw of fastmathParam.split(",")) {
+    const name = raw.trim();
+    if (!name) continue;
+    const idx = FM_KERNELS.indexOf(name);
+    if (idx >= 0) fastmathMask |= (1 << idx); else fastmathBad.push(name);
+  }
+}
+const fastmathKernels = FM_KERNELS.filter((_, i) => (fastmathMask & (1 << i)) !== 0);
+const fastmathRequested = fastmathMask !== 0;
+const fastmathLabel = fastmathParam === "1" ? "sin/cos/tan/atan2/exp/log" : fastmathKernels.join(",");
+const fastmathSuffix = fastmathRequested ? (fastmathParam === "1" ? " (?fastmath=1)" : " (?fastmath=" + fastmathLabel + ")") : "";
 const ftraceRequested = q.get("ftrace") === "1";
 let wasmUrl = q.get("wasm") || "lila_domjs.wasm";
 if (fastmathRequested) {
@@ -165,7 +181,7 @@ function diagRefresh() {
   if (!diagEl) diagInit();
   const lines = [
     "LILA DIAG (?diag=1)",
-    "math path: " + (fastmathActive ? "E10.4 fast kernels (sin/cos/tan/atan2/exp/log)" : "current path") + (fastmathRequested ? " (?fastmath=1)" : ""),
+    "math path: " + (fastmathActive ? "E10.4 fast kernels (" + fastmathLabel + ")" : "current path") + fastmathSuffix,
     "wasm: " + wasmUrl,
   ];
   if (ex) {
@@ -737,7 +753,7 @@ function livePublish() {
     dom: { nodes: live.nodeCount, cssRules: live.cssRuleCount, snapshotLen: live.snapshotLen, canvasHandle: live.canvasHandle },
     input: { pointer: live.counts.pointer, click: live.counts.click, key: live.counts.key, input: live.counts.input },
     hash: stateHashHex(), frame: currentFrame(), jsActive,
-    fastmath: { requested: fastmathRequested, active: fastmathActive, wasmUrl },
+    fastmath: { requested: fastmathRequested, active: fastmathActive, wasmUrl, mask: fastmathMask, kernels: fastmathKernels },
     domText: (id) => domText(id),
     domTextSelector: (sel) => domTextSelector(sel),
     domClassCount: (cls, excl) => domClassCount(cls, excl),
@@ -897,11 +913,12 @@ async function initEngine() {
     if (!(need in ex)) fail(`wasm is missing export "${need}" — build web/lila_domjs.wasm with scripts/build_web_js_wasm.sh`);
   }
   // E10.4b: enable the opt-in E10.4 kernels before any cart init code runs.
+  if (fastmathBad.length) fail(`unknown ?fastmath kernel(s): ${fastmathBad.join(",")} (use sin,cos,tan,atan2,exp,log or 1)`);
   if (fastmathRequested) {
-    if (typeof ex.lila_fastmath_set !== "function") fail(`?fastmath=1 needs the opt-in fastmath wasm (loaded ${wasmUrl})`);
-    const fmrc = ex.lila_fastmath_set(1);
-    const fmget = typeof ex.lila_fastmath_get === "function" ? ex.lila_fastmath_get() : fmrc;
-    if (fmrc !== 1 || fmget !== 1) fail(`fastmath enable failed: rc=${fmrc} get=${fmget}`);
+    if (typeof ex.lila_fastmath_set_mask !== "function") fail(`?fastmath= needs the opt-in fastmath wasm (loaded ${wasmUrl})`);
+    const fmrc = ex.lila_fastmath_set_mask(fastmathMask) >>> 0;
+    const fmget = typeof ex.lila_fastmath_get_mask === "function" ? (ex.lila_fastmath_get_mask() >>> 0) : fmrc;
+    if (fmrc !== fastmathMask || fmget !== fastmathMask) fail(`fastmath enable failed: mask=${fastmathMask} rc=${fmrc} get=${fmget}`);
     fastmathActive = true;
     if (ftraceRequested && typeof ex.lila_fastmath_trace_set === "function") ex.lila_fastmath_trace_set(1);
   } else {

@@ -1461,26 +1461,30 @@ fn fpow(x: f32, y: f32) f32 { return @bitCast(ff.pow32(@bitCast(x), @bitCast(y))
 
 // E10.4b: opt-in runtime switch. In a build with FASTMATH=false the helpers
 // compile straight to the current path and no math_kernels code is linked.
-// In an opt-in build the flag defaults off; the host calls lila_fastmath_set(1)
-// before lila_init. Only sin/cos/tan/atan2/exp/log use the E10.4 kernels;
-// every other Math operation (sqrt, pow, round, min/max, ...) stays current.
+// In an opt-in build the switch defaults off; the host calls
+// lila_fastmath_set_mask before lila_init. Mask bits follow the stats rows:
+// 1 sin, 2 cos, 4 tan, 8 atan2, 16 exp, 32 log. lila_fastmath_set(1) keeps
+// its original meaning: all six kernels on. Other Math operations stay current.
 pub const FASTMATH_ON: bool = engine_config.FASTMATH;
-var fastmath_on: bool = false;
+pub const FM_ALL: u8 = 0x3F;
+var fastmath_mask: u8 = 0;
 var fastmath_trace_on: bool = false;
 // Row order: sin, cos, tan, atan2, exp, log. Columns (10 u32 per row):
 // [calls, bit_diff_calls, numeric_diff_calls, sign_flip_calls,
 //  max_same_sign_ulp, max_ulp_at_a, max_ulp_at_b,
 //  max_abs_bits, max_abs_at_a, max_abs_at_b].
 var fm_stats = [_]u32{0} ** 60;
-pub fn fastmathSet(on: bool) void { fastmath_on = on; }
-pub fn fastmathGet() bool { return fastmath_on; }
+pub fn fastmathSet(on: bool) void { fastmath_mask = if (on) FM_ALL else 0; }
+pub fn fastmathGet() bool { return fastmath_mask != 0; }
+pub fn fastmathSetMask(mask: u32) u8 { fastmath_mask = @intCast(mask & FM_ALL); return fastmath_mask; }
+pub fn fastmathGetMask() u32 { return fastmath_mask; }
 pub fn fastmathTraceSet(on: bool) void { fastmath_trace_on = on; }
 pub fn fastmathStatsReset() void { fm_stats = [_]u32{0} ** 60; }
 pub fn fastmathStatsPtr() [*]u32 { return &fm_stats; }
 pub fn fastmathStatsN() u32 { return fm_stats.len; }
-inline fn useFastMath() bool {
+inline fn useFastMath(bit: u8) bool {
     if (comptime !engine_config.FASTMATH) return false;
-    return fastmath_on;
+    return (fastmath_mask & bit) != 0;
 }
 inline fn fmAbsBits(b: u32) u32 { return b & 0x7FFF_FFFF; }
 inline fn fmOrdered(bits: u32) i64 {
@@ -1528,7 +1532,7 @@ inline fn fmNote(idx: usize, old: f32, new: f32, a: f32, b: f32) void {
     }
 }
 inline fn fsinPath(x: f32) f32 {
-    if (useFastMath()) {
+    if (useFastMath(1)) {
         const r = math_kernels.sin(x);
         if (comptime engine_config.FASTMATH) { if (fastmath_trace_on) fmNote(0, fsin(x), r, x, 0); }
         return r;
@@ -1536,7 +1540,7 @@ inline fn fsinPath(x: f32) f32 {
     return fsin(x);
 }
 inline fn fcosPath(x: f32) f32 {
-    if (useFastMath()) {
+    if (useFastMath(2)) {
         const r = math_kernels.cos(x);
         if (comptime engine_config.FASTMATH) { if (fastmath_trace_on) fmNote(1, fcos(x), r, x, 0); }
         return r;
@@ -1544,7 +1548,7 @@ inline fn fcosPath(x: f32) f32 {
     return fcos(x);
 }
 inline fn ftanPath(x: f32) f32 {
-    if (useFastMath()) {
+    if (useFastMath(4)) {
         const r = math_kernels.tan(x);
         if (comptime engine_config.FASTMATH) { if (fastmath_trace_on) fmNote(2, fsin(x) / fcos(x), r, x, 0); }
         return r;
@@ -1552,7 +1556,7 @@ inline fn ftanPath(x: f32) f32 {
     return fsin(x) / fcos(x);
 }
 inline fn fexpPath(x: f32) f32 {
-    if (useFastMath()) {
+    if (useFastMath(16)) {
         const r = math_kernels.exp(x);
         if (comptime engine_config.FASTMATH) { if (fastmath_trace_on) fmNote(4, fexp(x), r, x, 0); }
         return r;
@@ -1560,7 +1564,7 @@ inline fn fexpPath(x: f32) f32 {
     return fexp(x);
 }
 inline fn flogPath(x: f32) f32 {
-    if (useFastMath()) {
+    if (useFastMath(32)) {
         const r = math_kernels.log(x);
         if (comptime engine_config.FASTMATH) { if (fastmath_trace_on) fmNote(5, @log(x), r, x, 0); }
         return r;
@@ -1568,7 +1572,7 @@ inline fn flogPath(x: f32) f32 {
     return @log(x);
 }
 inline fn fatan2Path(y: f32, x: f32) f32 {
-    if (useFastMath()) {
+    if (useFastMath(8)) {
         const r = math_kernels.atan2(y, x);
         if (comptime engine_config.FASTMATH) { if (fastmath_trace_on) fmNote(3, std.math.atan2(y, x), r, y, x); }
         return r;

@@ -77,8 +77,8 @@ check_sha() {
 check_sha web/lila_domjs_glreal.wasm c37a9e3f12ee11327a4b1c7c3b38c1ebe1b8e211fc980f7f4fb432bfe2c4aa79
 check_sha web/lila_domjs_ssa.wasm e280539b765eae08234411a4146902683fecf94112c2301de52d33274e9e99df
 check_sha web/lila.wasm dc634d66db3c60b236fefc604105822cef64f2a7f7ec460cf2d7c29ddcaf427e
-check_sha web/lila_domjs_glreal_fastmath.wasm 38173c881e1263404b906a3ef5b473a5217652db49da958a6d65b7feeb3bda0b
-check_sha web/lila_domjs_ssa_fastmath.wasm 3658a89b5d9880d9751ae01400925e01af56f40c1950a197196b26fc0f696312
+check_sha web/lila_domjs_glreal_fastmath.wasm a197c8f648acdbbf0e798918ccad757161785f93d6853fb92c160db5a91de94c
+check_sha web/lila_domjs_ssa_fastmath.wasm 7e8321b00d1d3a028714c69645b950384fe0610173d01b01da9c31be3aa5f8cb
 SZ_GL_OFF=$(stat -c%s web/lila_domjs_glreal.wasm); SZ_GL_ON=$(stat -c%s web/lila_domjs_glreal_fastmath.wasm)
 SZ_SSA_OFF=$(stat -c%s web/lila_domjs_ssa.wasm); SZ_SSA_ON=$(stat -c%s web/lila_domjs_ssa_fastmath.wasm)
 SZ_PIN=$(stat -c%s web/lila.wasm)

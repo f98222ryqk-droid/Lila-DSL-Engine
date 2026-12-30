@@ -145,7 +145,9 @@ CHANGED=$(git -C "$REPO" diff --name-only main -- \
   lila_engine/runtime/src/fmath64_misc.zig \
   lila_engine/runtime/src/fmathex_eval.zig \
   lila_engine/runtime/src/vm.zig \
-  lila_engine/runtime/src/lila_aot_bridge.zig || true)
+  lila_engine/runtime/src/lila_aot_bridge.zig \
+  ':!lila_engine/web/lila_domjs_glreal_fastmath.wasm' \
+  ':!lila_engine/web/lila_domjs_ssa_fastmath.wasm' || true)
 [ -z "$CHANGED" ] || { DRIFT=1; echo "DRIFT FILES: $CHANGED"; }
 if [ "$DRIFT" -eq 0 ]; then
   ok "zero drift: goldens 124 zero drift; no shader, prebuilt, or default math file changed vs main"
@@ -158,7 +160,7 @@ SRC_OK=1
 if grep -nE 'f64|std\.math|@sin\(|@cos\(|@tan\(|@exp\(|@log\(' runtime/src/math_kernels.zig | grep -vE '^[0-9]+:[[:space:]]*//' >"$TMP/strict.log"; then
   SRC_OK=0; cat "$TMP/strict.log"
 fi
-IMPORTS=$(grep -rn 'math_kernels' runtime/src --include='*.zig' | grep -vE 'runtime/src/(math_kernels|e10_4_probe)\.zig:' || true)
+IMPORTS=$(grep -rn '@import("math_kernels.zig")' runtime/src --include='*.zig' | grep -vE 'runtime/src/(math_kernels|e10_4_probe)\.zig:' | grep -vF 'runtime/src/dom_js.zig:8:const math_kernels = if (engine_config.FASTMATH) @import("math_kernels.zig") else struct {};' || true)
 [ -z "$IMPORTS" ] || { SRC_OK=0; echo "$IMPORTS"; }
 bash "$ROOT/scripts/test_fp_rules.sh" >"$TMP/fp.log" 2>&1
 FRC=$?

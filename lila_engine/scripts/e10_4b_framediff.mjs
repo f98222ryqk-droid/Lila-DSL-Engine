@@ -15,6 +15,7 @@ function arg(name, dflt) {
 const TICKS = Number(arg("ticks", "900"));
 const ROUTE_ARG = arg("route", "ssa");
 const OUT = arg("out", "");
+const FAST_ARG = arg("fastmath", "1");
 let chromium = null;
 for (const d of [process.env.LILA_PLAYWRIGHT_DIR, ...(process.env.NODE_PATH || "").split(path.delimiter), path.join(ROOT, "build/playwright/node_modules"), "playwright"].filter(Boolean)) {
   try { ({ chromium } = require(d === "playwright" ? d : path.join(d, "playwright"))); break; } catch (_) {}
@@ -85,7 +86,7 @@ page.on("pageerror", (e) => errors.push("pageerror:" + String(e).slice(0, 200)))
 page.on("console", (m) => { if (m.type() === "error") errors.push("console:" + m.text().slice(0, 200)); });
 const baseQ = `compare=1&gl=real&cart=${route.cart}`;
 const oldUrl = `/${route.page}?${baseQ}&wasm=${route.wasm}`;
-const fastUrl = `/${route.page}?${baseQ}&wasm=${route.fastWasm}&fastmath=1&ftrace=1`;
+const fastUrl = `/${route.page}?${baseQ}&wasm=${route.fastWasm}&fastmath=${encodeURIComponent(FAST_ARG)}&ftrace=1`;
 await page.goto(`${BASE}/__harness?${new URLSearchParams({ old: oldUrl, fast: fastUrl })}`, { waitUntil: "load", timeout: 60000 });
 await page.waitForFunction(() => {
   const o = document.getElementById("o").contentWindow, f = document.getElementById("f").contentWindow;
@@ -138,7 +139,7 @@ const data = await page.evaluate(({ masks }) => {
   };
 }, { masks });
 await ctx.close(); await browser.close(); server.close();
-const out = { route: ROUTE_ARG, ticks: TICKS, ...data, errors };
+const out = { route: ROUTE_ARG, ticks: TICKS, fastmath: FAST_ARG, ...data, errors };
 if (OUT) { fs.mkdirSync(path.dirname(OUT), { recursive: true }); fs.writeFileSync(OUT, JSON.stringify(out, null, 1)); }
 console.log(JSON.stringify({ route: ROUTE_ARG, ticks: TICKS, framesChanged: out.framesChanged, totalDiffPixels: out.totalDiffPixels, worstPixels: out.worstPixels, worstDelta: out.worstDelta, stateHashOld: out.stateHashOld, stateHashFast: out.stateHashFast, errors: out.errors }, null, 1));
 process.exit(errors.length ? 3 : 0);
