@@ -134,6 +134,16 @@ fn hostSetValueExport(h: u32, ptr: i32, len: i32) callconv(.c) i32 {
 fn domSnapshotBuildExport() callconv(.c) i32 { return js.domSnapshotBuild(); }
 fn domSnapshotPtrExport() callconv(.c) i32 { return js.domSnapshotPtr(); }
 fn domSnapshotLenExport() callconv(.c) i32 { return js.domSnapshotLen(); }
+fn domTextSelectorExport(sel_ptr: i32, sel_len: i32, dst_ptr: i32, dst_len: i32) callconv(.c) i32 {
+    const sel = hostSlice(sel_ptr, sel_len) orelse return -3;
+    if (dst_len < 0 or dst_len > 65536) return -3;
+    if (dst_len > 0 and dst_ptr <= 0) return -3;
+    const dst: []u8 = if (dst_len == 0) &[_]u8{} else blk: {
+        const p: [*]u8 = @ptrFromInt(@as(usize, @intCast(dst_ptr)));
+        break :blk p[0..@intCast(dst_len)];
+    };
+    return js.domTextSelector(sel, dst);
+}
 fn audioEnableExport(on: i32) callconv(.c) void { js.audioEnable(on); }
 fn audioLogCountExport() callconv(.c) i32 { return js.audioLogCount(); }
 fn audioLogPtrExport() callconv(.c) i32 { return js.audioLogPtr(); }
@@ -157,6 +167,7 @@ comptime {
         @export(&domSnapshotBuildExport, .{ .name = "lila_js_dom_snapshot_build" });
         @export(&domSnapshotPtrExport, .{ .name = "lila_js_dom_snapshot_ptr" });
         @export(&domSnapshotLenExport, .{ .name = "lila_js_dom_snapshot_len" });
+        @export(&domTextSelectorExport, .{ .name = "lila_js_dom_text_selector" });
         @export(&audioEnableExport, .{ .name = "lila_js_audio_enable" });
         @export(&audioLogCountExport, .{ .name = "lila_js_audio_log_count" });
         @export(&audioLogPtrExport, .{ .name = "lila_js_audio_log_ptr" });

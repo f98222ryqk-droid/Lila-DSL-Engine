@@ -4231,3 +4231,38 @@ Heavy gate note: the first `test_turbo_rush_full.sh` run was interrupted by a Cl
 - **Vercel**: `web/vercel.json` rewrites `/` to the live bridge page with the
   rebuilt cart and tracked glreal wasm. Root `.gitignore` no longer ignores
   `lila_engine/web/lila_domjs_glreal.wasm`.
+
+## 2026-12-30 — A11 review fixes (live page parity)
+- **Defect 1 fixed (lost heading word `TURBO`)**: `runtime/src/dom_js.zig` `snapNode`
+  now emits a synthetic `#text` child (unique high-bit handle) ahead of real element
+  children whenever an element has non-empty own text plus child elements, so plain
+  text next to children reaches the live DOM mirror. New read-only runtime export
+  `lila_js_dom_text_selector` returns recursive program DOM text for a selector;
+  `scripts/a11_live_test.mjs` checks live `#menu .title` text equals program heading
+  text (`TURBORUSH!`, contains `TURBO` and `RUSH!`).
+- **Defect 2 fixed (start-screen rhythm / rules text)**: generic `RENDER_PROPS` in
+  `scripts/js_front.mjs` adds `box-sizing` and `font-style`; viewport units
+  (`vw/vh/vmin/vmax`) and `clamp()` are kept for the live browser (runtime `parseLen`
+  still resolves them against 512x384); unresolved `var(--x)` is preserved so inline
+  `--m` drives the BOOST conic fill; `<br>` becomes a newline in the element text and
+  the host mirror renders newline text nodes with `white-space:pre-line` so rules
+  lines break correctly; external `<link rel="stylesheet">` URLs are carried as
+  `@import` rules so the live page loads the same Google fonts. `#menu .title` at
+  820x639 is now `90.2px` (matches original), `.title em` is upright, all boxes are
+  `border-box`, `.controls-hint` is `500x141` (matches original); title/tag/plate/
+  garage/start widths match the original within 1px, vertical positions within 8px.
+- **BOOST ring answer**: the gray ring was a **missing fill**, not an empty meter.
+  `substVars` replaced unresolved `var(--m)` with `''`, producing an invalid
+  `conic-gradient(... calc(*3.6deg) ...)`; now the computed background is
+  `conic-gradient(rgb(255, 210, 63) 148.32deg, rgba(255,255,255,0.4) 0deg)` in play
+  (gate check added). No layout property remains unsupported for this screen.
+- **Artifacts**: rebuilt `web/turbo_rush_html.lila` (1,376,816 B, sha `e39c35bd…`),
+  `web/turbo_rush_html.libyte` (543,042 B, sha `e960592f…`), tracked
+  `web/lila_domjs_glreal.wasm` (6,511,042 B, sha `c37a9e3f…`); source pin and legacy
+  `turbo_rush/` + `web/lila_domjs.wasm` untouched.
+- **Battery (this slice)**: `cargo test --release` 464 passed + 195 passed (2 ignored),
+  0 failed; `test_state_gate.sh` 90/90 hashes and 9/9 snapshots; `test_fp_rules.sh`
+  PASS; `render_gate.sh --strict` ALL GREEN; `freeze_goldens.sh --check` 124 files
+  zero drift; `test_export.sh --checks-only` PASS=34 FAIL=0; `test_a11.sh`
+  **PASS=24 FAIL=0**; `test_a11.sh --sabotage` **PASS=23 FAIL=1**, rc=1, named
+  `canvas backing store equals innerWidth * devicePixelRatio`.

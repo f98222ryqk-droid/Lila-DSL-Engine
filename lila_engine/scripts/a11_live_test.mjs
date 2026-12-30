@@ -206,6 +206,32 @@ try {
   const domBad = domCmp.filter((x) => !x.equal);
   check("real DOM text equals transpiled program DOM text", domEqual.length >= 8 && domBad.length === 0, `${domEqual.length} leaf ids equal, ${domBad.length} mismatched${domBad.length ? " (" + domBad.slice(0, 5).map((x) => x.id + ":" + JSON.stringify(x.dom) + "!=" + JSON.stringify(x.prog)).join("; ") + ")" : ""}`);
   check("CSS rule sheet is populated from the program", (await live()).dom.cssRules > 20, `cssRules=${(await live()).dom.cssRules}`);
+  const heading = await page.evaluate(() => {
+    const norm = (s) => String(s == null ? "" : s).replace(/\s+/g, " ").trim();
+    const el = document.querySelector("#menu .title");
+    return {
+      dom: norm(el ? el.textContent : null),
+      prog: norm(window.__LIVE__.domTextSelector("#menu .title")),
+    };
+  });
+  check("live heading text equals transpiled program heading text (TURBO + RUSH!)", heading.dom === heading.prog && /TURBO/.test(heading.dom) && /RUSH!/.test(heading.dom), `dom=${JSON.stringify(heading.dom)} prog=${JSON.stringify(heading.prog)}`);
+  const startStyle = await page.evaluate(() => {
+    const title = document.querySelector("#menu .title");
+    const em = document.querySelector("#menu .title em");
+    const tag = document.querySelector("#menu .tag");
+    const hint = document.querySelector("#menu .controls-hint");
+    return {
+      titleSize: title ? parseFloat(getComputedStyle(title).fontSize) : 0,
+      emStyle: em ? getComputedStyle(em).fontStyle : null,
+      boxSizing: tag ? getComputedStyle(tag).boxSizing : null,
+      hintText: hint ? hint.textContent.replace(/\s+/g, " ").trim() : null,
+    };
+  });
+  // viewport-based title size: clamp(46px, 11vw, 96px) at the live viewport
+  const vpNow = await page.evaluate(() => ({ iw: window.innerWidth, ih: window.innerHeight }));
+  const wantTitle = Math.min(96, Math.max(46, 0.11 * vpNow.iw));
+  check("start layout carries box-sizing/font-style and viewport title size", startStyle.boxSizing === "border-box" && startStyle.emStyle === "normal" && Math.abs(startStyle.titleSize - wantTitle) < 1.5, `box=${startStyle.boxSizing} em=${startStyle.emStyle} title=${startStyle.titleSize} want=${wantTitle.toFixed(2)}`);
+  check("rules text reaches the start screen", !!startStyle.hintText && startStyle.hintText.indexOf("Hold the LEFT / RIGHT") >= 0 && startStyle.hintText.indexOf("Hold SPACE / W") >= 0 && startStyle.hintText.indexOf("Hit ramps for BIG AIR") >= 0 && startStyle.hintText.indexOf("Chain CLOSE!/HOP!") >= 0, `${JSON.stringify((startStyle.hintText || "").slice(0, 80))}...`);
 
   // [4] start the game with a real gesture; audio unlocks and plays
   await page.click("#swatches button:nth-child(3)");
@@ -219,6 +245,11 @@ try {
 
   const a1 = await live();
   check("real WebAudio context exists after first gesture", !!a1.audio.exists && a1.audio.ctor === "AudioContext", `ctor=${a1.audio.ctor} state=${a1.audio.state}`);
+  const boostStyle = await page.evaluate(() => {
+    const b = document.getElementById("boostBtn");
+    return b ? { bg: getComputedStyle(b).backgroundImage, m: getComputedStyle(b).getPropertyValue("--m").trim(), inline: b.getAttribute("style") } : null;
+  });
+  check("boost ring carries the gold conic fill in play (not a missing var)", !!boostStyle && /conic-gradient/.test(String(boostStyle.bg)) && /255, 210, 63/.test(String(boostStyle.bg)) && boostStyle.m !== "" && parseFloat(boostStyle.m) > 0, `m=${boostStyle && boostStyle.m} bg=${String(boostStyle && boostStyle.bg).slice(0, 90)}`);
   check("WebAudio graph has live created nodes and started sources", a1.audio.state === "running" && a1.audio.oscillators > 0 && a1.audio.filters > 0 && a1.audio.gains > 0 && a1.audio.started > 0 && a1.audio.events > 0, `osc=${a1.audio.oscillators} filter=${a1.audio.filters} gain=${a1.audio.gains} started=${a1.audio.started} events=${a1.audio.events}`);
 
   // [5] real WebGL context drew the scene (pixel probe over the drawing buffer)

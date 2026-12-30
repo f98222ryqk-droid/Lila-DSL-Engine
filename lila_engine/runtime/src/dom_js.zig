@@ -1195,6 +1195,50 @@ pub fn domTextById(id: []const u8, dst: []u8) i32 {
     if (s.len > 0) @memcpy(dst[0..s.len], s);
     return @intCast(s.len);
 }
+fn domFindSelTree(h: u32, sel: []const u8) u32 {
+    if (kindOf(h) != K_DOM) return 0;
+    if (matchSelectorPart(h, sel)) return h;
+    const ch = field(h, 4);
+    const n = arrLen(ch);
+    var i: u32 = 0;
+    while (i < n) : (i += 1) {
+        const f = domFindSelTree(arrGet(ch, i), sel);
+        if (f != 0) return f;
+    }
+    return 0;
+}
+fn domTreeText(h: u32, dst: []u8, n: *usize) void {
+    if (kindOf(h) != K_DOM) return;
+    const t = domText(h);
+    if (kindOf(t) == K_STR) {
+        var buf: [1024]u8 = undefined;
+        const s = toBuf(t, &buf);
+        const m = @min(s.len, if (dst.len > n.*) dst.len - n.* else 0);
+        if (m > 0) { @memcpy(dst[n.* .. n.* + m], s[0..m]); n.* += m; }
+    }
+    const ch = field(h, 4);
+    const cn = arrLen(ch);
+    var i: u32 = 0;
+    while (i < cn) : (i += 1) domTreeText(arrGet(ch, i), dst, n);
+}
+/// Recursive textContent of the first element matching a simple/descendant
+/// selector, read from the program's own DOM tree. Read-only and allocation-free.
+pub fn domTextSelector(sel: []const u8, dst: []u8) i32 {
+    const n = rd(H_DOMN);
+    var i: u32 = 0;
+    while (i < n) : (i += 1) {
+        const h = rd(DOMTAB + i * 2 + 1);
+        if (kindOf(h) == K_DOM and field(h, 3) == V_NULL) {
+            const f = domFindSelTree(h, sel);
+            if (f != 0) {
+                var out_n: usize = 0;
+                domTreeText(f, dst, &out_n);
+                return @intCast(out_n);
+            }
+        }
+    }
+    return -1;
+}
 fn domClassCountTree(h: u32, cls: []const u8, excl: []const u8, cnt: *i32) void {
     if (kindOf(h) != K_DOM) return;
     if (domHasClass(h, cls) and (excl.len == 0 or !domHasClass(h, excl))) cnt.* += 1;
@@ -3476,6 +3520,23 @@ fn snapStyle(h: u32) void {
     }
     snapBytes(buf[0..n]);
 }
+var snap_synth: u32 = 0;
+fn snapOwnTextChild(text_h: u32, parent_h: u32) void {
+    if (snap_nodes >= 4096) return;
+    snap_nodes += 1;
+    snap_synth += 1;
+    snapU32(0x80000000 | (snap_synth & 0x7FFFFFFF));
+    snapU32(parent_h);
+    snapBytes("#text");
+    snapBytes("");
+    snapBytes("");
+    snapStrVal(text_h);
+    snapBytes("");
+    snapBytes("");
+    snapBytes("");
+    snapBytes("");
+    snapBytes("");
+}
 fn snapNode(h: u32, parent_h: u32, depth: u32) void {
     if (kindOf(h) != K_DOM or depth > 32 or snap_nodes >= 4096) return;
     snap_nodes += 1;
@@ -3485,7 +3546,8 @@ fn snapNode(h: u32, parent_h: u32, depth: u32) void {
     const idh = domId(h);
     if (idh != V_UNDEF and kindOf(idh) == K_STR and strLen(idh) > 0 and strByte(idh, 0) != 0x01) snapStrVal(idh) else snapBytes("");
     snapStrVal(domClass(h));
-    snapStrVal(domText(h));
+    const own_text = domText(h);
+    snapStrVal(own_text);
     snapStrVal(getPropC(h, "value"));
     snapStrVal(getPropC(h, "type"));
     snapStrVal(getPropC(h, "title"));
@@ -3493,7 +3555,18 @@ fn snapNode(h: u32, parent_h: u32, depth: u32) void {
     snapStyle(h);
     const ch = field(h, 4);
     const n = arrLen(ch);
+    var has_child = false;
     var i: u32 = 0;
+    while (i < n) : (i += 1) {
+        if (kindOf(arrGet(ch, i)) == K_DOM) { has_child = true; break; }
+    }
+    // Plain text held directly by an element that also has child elements is
+    // a text node before those children in HTML (e.g. <h1>TURBO<em>RUSH!</em></h1>).
+    // The runtime keeps it in the element's own text field, so emit it as a
+    // synthetic #text child ahead of the element children for the DOM mirror.
+    var tb: [32]u8 = undefined;
+    if (has_child and kindOf(own_text) == K_STR and strLen(own_text) > 0 and !std.mem.eql(u8, toBuf(field(h, 1), &tb), "#text")) snapOwnTextChild(own_text, h);
+    i = 0;
     while (i < n) : (i += 1) {
         const c0 = arrGet(ch, i);
         if (kindOf(c0) == K_DOM) snapNode(c0, h, depth + 1);
@@ -3505,6 +3578,7 @@ pub fn domSnapshotBuild() i32 {
     snap_len = 0;
     snap_ovf = false;
     snap_nodes = 0;
+    snap_synth = 0;
     snapU32(0x4C533131);
     snapU32(1);
     snapU32(0);

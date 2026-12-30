@@ -364,6 +364,13 @@ function domClassCount(cls, excl) {
   const n2 = putBytes(scratch + 256, excl || "");
   return ex.lila_js_dom_class_count(scratch, n1, scratch + 256, n2);
 }
+function domTextSelector(sel) {
+  if (typeof ex.lila_js_dom_text_selector !== "function") return null;
+  const n = putBytes(scratch, sel);
+  const len = ex.lila_js_dom_text_selector(scratch, n, scratch + 1024, 65536 - 1024);
+  if (len < 0) return null;
+  return dec.decode(new Uint8Array(ex.memory.buffer, scratch + 1024, len));
+}
 
 // Slice E5 host event API (DOMJS_GLREAL build): pointer events to the DOM
 // listeners the original page registers (canvas pointerdown/pointermove,
@@ -553,7 +560,7 @@ function liveReadSnapshot() {
 }
 function liveMirror(snap) {
   if (!live || !snap) return;
-  const cssText = snap.css.map(([sel, decl]) => sel + "{" + decl + "}").join("\n");
+  const cssText = snap.css.map(([sel, decl]) => String(sel).trim().startsWith("@import") ? sel + ";" : sel + "{" + decl + "}").join("\n");
   if (cssText !== live.cssText) {
     live.cssEl.textContent = cssText;
     live.cssText = cssText;
@@ -577,17 +584,24 @@ function liveMirror(snap) {
     for (const n of nodes) {
       if (n.tag === "body" && n.parent === 0) { live.bodyRec = { h: n.h }; continue; }
       let el;
+      let multiline = false;
       if (n.tag === "canvas" && !live.canvasUsed) {
         el = cv;
         live.canvasUsed = true;
         live.canvasHandle = n.h;
       } else if (n.tag === "#text") {
-        el = document.createTextNode("");
+        if (String(n.text).indexOf("\n") >= 0) {
+          el = document.createElement("span");
+          el.style.whiteSpace = "pre-line";
+          multiline = true;
+        } else {
+          el = document.createTextNode("");
+        }
       } else {
         const tag = /^[a-zA-Z][a-zA-Z0-9-]*$/.test(n.tag) ? n.tag.toLowerCase() : "div";
         el = document.createElement(tag);
       }
-      const rec = { el, tag: n.tag, parent: n.parent, textNode: n.tag === "#text", last: {} };
+      const rec = { el, tag: n.tag, parent: n.parent, textNode: n.tag === "#text" && !multiline, multiline, last: {} };
       live.nodes.set(n.h, rec);
       if (el !== cv) el.__lilaH = n.h;
       let parentEl = live.root;
@@ -612,6 +626,7 @@ function liveMirror(snap) {
     const el = rec.el;
     const last = rec.last;
     if (rec.textNode) { if (el.nodeValue !== n.text) el.nodeValue = n.text; continue; }
+    if (rec.multiline) { if (el.textContent !== n.text) el.textContent = n.text; continue; }
     if (el.id !== n.id) { if (n.id) el.id = n.id; else if (el.hasAttribute("id")) el.removeAttribute("id"); }
     if (el.className !== n.cls) el.className = n.cls;
     if (last.style !== n.style) { el.style.cssText = n.style; last.style = n.style; }
@@ -679,6 +694,7 @@ function livePublish() {
     input: { pointer: live.counts.pointer, click: live.counts.click, key: live.counts.key, input: live.counts.input },
     hash: stateHashHex(), frame: currentFrame(), jsActive,
     domText: (id) => domText(id),
+    domTextSelector: (sel) => domTextSelector(sel),
     domClassCount: (cls, excl) => domClassCount(cls, excl),
   };
 }
@@ -904,6 +920,7 @@ async function boot() {
       },
       read: () => readState(),
       domText: (id) => domText(id),
+      domTextSelector: (sel) => domTextSelector(sel),
       domClassCount: (cls, excl) => domClassCount(cls, excl),
       glTrace: () => glTrace(),
       glTraceNext: () => glTraceNext(),

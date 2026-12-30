@@ -338,6 +338,7 @@ function parseHtmlPage(html) {
     const tag = m[1].toLowerCase();
     const attrs = parseAttrs(m[2] || '');
     const parent = stack[stack.length - 1];
+    if (tag === 'br') { parent.textParts.push('\n'); continue; }
     const el = mkEl(tag, attrs, parent, attrs.id || null, attrs.class || '');
     if (!selfClose && !VOID_TAGS.has(tag)) stack.push(el);
   }
@@ -345,12 +346,17 @@ function parseHtmlPage(html) {
   // else concatenate all descendant text only if it is purely whitespace-free.
   for (const el of elements) {
     let raw = el.textParts.join('');
-    if (!el.children.length) raw = raw.replace(/[ \t\r\n]+/g, ' ').trim();
-    else raw = raw.replace(/[ \t\r\n]+/g, ' ').trim();
+    if (!raw.replace(/\s+/g, '')) raw = '';
+    else if (!el.children.length || raw.indexOf('\n') < 0) raw = raw.replace(/[ \t\r\n]+/g, ' ').trim();
+    else raw = raw.replace(/\r/g, '').replace(/[ \t]+/g, ' ').replace(/ *\n[ \t]*/g, '\n').replace(/\n+/g, '\n').replace(/^[ \t]+|[ \t]+$/g, '');
     el.text = raw;
   }
   const cssRules = parseCssRules(cssText);
-  return { title, elements, cssRules, cssText, bodyEl, W: gameW, H: gameH };
+  const linkHrefs = [...html.matchAll(/<link\b[^>]*>/gi)].map(m => m[0])
+    .filter(tag => /\brel\s*=\s*["']?stylesheet\b/i.test(tag))
+    .map(tag => { const h = tag.match(/\bhref\s*=\s*["']([^"']+)["']/i); return h ? decodeEntities(h[1]).trim() : ''; })
+    .filter(Boolean);
+  return { title, elements, cssRules, cssText, bodyEl, linkHrefs, W: gameW, H: gameH };
 }
 function splitTop(s, sep) {
   const out = []; let depth = 0, q = null, cur = '';
@@ -517,17 +523,17 @@ function substVars(v, vars, depth = 0) {
   if (depth > 8 || !v.includes('var(')) return v;
   let s = v.replace(/var\(\s*(--[\w-]+)\s*(?:,\s*([^)]*))?\)/g, (m, name, fb) => {
     if (Object.prototype.hasOwnProperty.call(vars, name)) return vars[name];
-    return fb !== undefined ? fb.trim() : '';
+    if (fb !== undefined) return fb.trim();
+    return m; // dynamic custom property set at runtime (e.g. inline --m)
   });
   return substVars(s, vars, depth + 1);
 }
 function simplifyCssVal(v) {
   let s = String(v);
   s = s.replace(/env\(\s*[^)]*\)/g, '0px');
-  s = s.replace(/\b(\d*\.?\d+)vmin\b/gi, (m, n) => String((parseFloat(n) * Math.min(gameW, gameH) / 100).toFixed(2)) + 'px');
-  s = s.replace(/\b(\d*\.?\d+)vmax\b/gi, (m, n) => String((parseFloat(n) * Math.max(gameW, gameH) / 100).toFixed(2)) + 'px');
-  s = s.replace(/\b(\d*\.?\d+)vw\b/gi, (m, n) => String((parseFloat(n) * gameW / 100).toFixed(2)) + 'px');
-  s = s.replace(/\b(\d*\.?\d+)vh\b/gi, (m, n) => String((parseFloat(n) * gameH / 100).toFixed(2)) + 'px');
+  // Keep vw/vh/vmin/vmax for the live browser so responsive clamp()/min()
+  // values follow the real viewport (the fixed 512x384 raster path resolves
+  // them in runtime parseLen against its frame size).
   // fold simple calc(a px +/- b px ...) expressions; leave the rest untouched
   for (let k = 0; k < 3; k++) {
     s = s.replace(/calc\(([^()]+)\)/gi, (m, body) => {
@@ -562,7 +568,7 @@ function simplifyCssVal(v) {
 const RENDER_PROPS = new Set(('position inset top left right bottom width height min-width max-width min-height max-height '+
 'padding padding-top padding-right padding-bottom padding-left margin margin-top margin-right margin-bottom margin-left '+
 'display flex-direction flex-wrap align-items justify-content gap row-gap column-gap font-family font-size font-weight '+
-'line-height letter-spacing color background background-color background-image border border-color border-width border-style '+
+'line-height letter-spacing font-style box-sizing color background background-color background-image border border-color border-width border-style '+
 'border-radius border-top border-right border-bottom border-left border-top-left-radius border-top-right-radius '+
 'border-bottom-left-radius border-bottom-right-radius grid-template-columns grid-template-rows align-self align-content text-align text-shadow transform transform-origin opacity z-index '+
 'overflow overflow-x overflow-y overscroll-behavior pointer-events touch-action user-select cursor white-space visibility box-shadow flex flex-grow flex-shrink flex-basis text-transform text-decoration').split(/\s+/));
@@ -4007,7 +4013,7 @@ callFn += `return ${J(19, 'cb', 'thisv', 'argc')};\n}\n`;
 let domData = { elements: [], cssRules: [], finalStyles: new Map(), supportedRules: [] };
 if (pageHtml) {
   const cs = computeStyles(page.elements, page.cssRules);
-  domData = { elements: page.elements, cssRules: page.cssRules, finalStyles: cs.finalStyles, supportedRules: cs.supportedRules };
+  domData = { elements: page.elements, cssRules: page.cssRules, finalStyles: cs.finalStyles, supportedRules: cs.supportedRules, linkHrefs: page.linkHrefs || [] };
 }
 
 // helper to emit an LILA statement call (bare intrinsic call is valid LILA call statement)
@@ -4031,6 +4037,11 @@ const initFrame = Math.max(topFrame.maxSlot, 4);
 // Prepare DOM/CSS init statements (must be emitted after ro finalize? They call strId lazily; do before finalize)
 let domInitLines = [];
 if (pageHtml) {
+  // External stylesheet links (e.g. web fonts): carry them as @import rules
+  // before the inline stylesheet so the live browser gets the same font faces.
+  for (const href of (domData.linkHrefs || [])) {
+    domInitLines.push(domStmt(55, String(STR_ID('@import url("' + href.replace(/"/g, '\\"') + '")')), String(STR_ID(';'))));
+  }
   // CSS rules
   for (const r of domData.supportedRules) {
     const decl = r.parsed.map(d => d.prop + ':' + d.val + (d.important ? '!important' : '')).join(';');
