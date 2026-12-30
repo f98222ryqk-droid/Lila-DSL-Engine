@@ -1,0 +1,7 @@
+game { title: "E10_REPAIR_CAP_A" width: 96 height: 64 wrap: false }
+global { a: u16 = 1; b: u16 = 1; c: u16 = 1; d: u16 = 1 }
+fn r1() { a = a + 1; }
+fn r2() { b = b + 1; }
+fn r3() { c = c + 1; }
+fn r4() { d = d + 1; }
+fn update() { }

@@ -990,6 +990,9 @@ pub struct TierReport {
     pub int_vdp_proved: usize,
     pub int_vdp_bounded: usize,
     pub egraph_root_rules: Vec<EgRootProof>,
+    /// Root node keys whose Tier-1 observable was PROVED (egraph or VDP).
+    /// Used by E10.2 to require PROVED after a repair; never guessed.
+    pub int_proved_nodes: BTreeSet<String>,
     // Tier 2
     pub fp_pairs_total: usize,
     pub fp_isomorphic: usize,
@@ -1148,6 +1151,128 @@ pub fn compare(left: &VdgModule, right: &VdgModule) -> TierReport {
     rep
 }
 
+// ============================================================================
+// Slice E10.2 — static auto-repair loop (revert implicated functions to E2
+// verbatim SSA, then re-lift and re-verify from scratch)
+// ============================================================================
+
+pub const MAX_AUTO_REPAIR_PASSES: usize = 3;
+
+#[derive(Clone, Debug)]
+pub struct AutoRepair {
+    pub name: String,
+    pub root: String,
+    pub tier: String,
+    pub reason: String,
+    pub pass: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct AutoRepairOutcome {
+    pub repairs: Vec<AutoRepair>,
+    pub report: TierReport,
+}
+
+fn root_owner(root: &str) -> &str {
+    root.split_once('@').map(|(f, _)| f).unwrap_or(root)
+}
+
+/// E10.2 repair loop. `pre` is the verbatim unoptimized SSA (the E2
+/// pre-optimization module) and `post` is the candidate lowering. Each pass
+/// takes the first Tier-1 REFUTED observable in deterministic order, reverts
+/// only the function that owns that root to the verbatim `pre` function, and
+/// then lifts/compares the whole module again from scratch. Hard cap: at most
+/// `max_passes` (3 in production) reverts; pass numbers start at 1. A repaired
+/// root must be PROVED in the final comparison; a surviving REFUTED root fails
+/// with its node key and witness reason named.
+pub fn auto_repair_modules(
+    pre: &Module,
+    post: &mut Module,
+    max_passes: usize,
+) -> Result<AutoRepairOutcome, String> {
+    let mut repairs: Vec<AutoRepair> = Vec::new();
+    let mut pass = 0usize;
+    loop {
+        let left = lift_module(Frontend::Unknown, "verbatim", pre);
+        let right = lift_module(Frontend::Unknown, "candidate", post);
+        let rep = compare(&left, &right);
+        let refuted: Vec<&Mapping> = rep
+            .mappings
+            .iter()
+            .filter(|m| m.tier == 1 && m.reason.contains("REFUTED"))
+            .collect();
+        if refuted.is_empty() {
+            for a in &repairs {
+                if !rep.int_proved_nodes.contains(&a.root) {
+                    return Err(format!(
+                        "E10.2 auto-repair re-verification failed: '{}' root {} is not PROVED after repair",
+                        a.name, a.root
+                    ));
+                }
+            }
+            return Ok(AutoRepairOutcome { repairs, report: rep });
+        }
+        if pass >= max_passes {
+            let mut msg = String::new();
+            for a in &repairs {
+                msg.push_str(&format!(
+                    "[auto-healed] reverted '{}' to verbatim SSA after {} witness at {}\n",
+                    a.name, a.tier, a.root
+                ));
+            }
+            msg.push_str(&format!(
+                "E10.2 auto-repair failed after {} passes: {} refuted observable(s) survive:",
+                max_passes, refuted.len()
+            ));
+            for m in &refuted {
+                msg.push_str(&format!(" {} -> {};", m.node, m.reason));
+            }
+            return Err(msg);
+        }
+        pass += 1;
+        let m = refuted[0];
+        let fname = root_owner(&m.node).to_string();
+        let root = m.node.clone();
+        let reason = m.reason.clone();
+        let no_op = std::env::var("LILA_E10_2_SABOTAGE").as_deref() == Ok("no-revert");
+        let restored = if no_op {
+            println!(
+                "E10.2 SABOTAGE landed: skipped verbatim revert for '{}' at {}",
+                fname, root
+            );
+            true
+        } else {
+            super::equiv::restore_verbatim(pre, post, &fname)
+        };
+        if !restored {
+            return Err(format!(
+                "E10.2 auto-repair cannot revert '{}' for root {} ({}): no matching verbatim function",
+                fname, root, reason
+            ));
+        }
+        repairs.push(AutoRepair {
+            name: fname,
+            root,
+            tier: "tier1".into(),
+            reason,
+            pass: pass as u32,
+        });
+    }
+}
+
+fn auto_repairs_json(repairs: &[AutoRepair]) -> String {
+    let rows: Vec<String> = repairs
+        .iter()
+        .map(|r| {
+            format!(
+                "{{\"name\": {}, \"root\": {}, \"tier\": {}, \"reason\": {}, \"pass\": {}}}",
+                jstr(&r.name), jstr(&r.root), jstr(&r.tier), jstr(&r.reason), r.pass
+            )
+        })
+        .collect();
+    format!("[{}]", rows.join(", "))
+}
+
 fn compare_int_function(
     lf: &VdgFunction,
     rf: &VdgFunction,
@@ -1183,6 +1308,7 @@ fn compare_int_function(
                             rules_applied,
                             iterations,
                         });
+                        rep.int_proved_nodes.insert(node.clone());
                         continue;
                     }
                     EgOutcome::Capped { reason } => {
@@ -1233,6 +1359,7 @@ fn compare_int_function(
                     Verdict::Proved { .. } => {
                         rep.int_pairs_proved += 1;
                         rep.int_vdp_proved += 1;
+                        rep.int_proved_nodes.insert(node.clone());
                     }
                     Verdict::BoundedEquivalent { bound, .. } => {
                         rep.int_pairs_bounded += 1;
@@ -1244,11 +1371,15 @@ fn compare_int_function(
                             });
                         }
                     }
-                    Verdict::Refuted { .. } => {
+                    Verdict::Refuted { input, a: va, b: vb } => {
                         rep.int_pairs_refuted += 1;
+                        let ins: Vec<String> = input.iter().map(|v| v.to_string()).collect();
                         rep.mappings.push(Mapping {
                             tier: 1, node, left: a.expr.render(), right: b.expr.render(),
-                            reason: format!("{cap_prefix}REFUTED width={width}"),
+                            reason: format!(
+                                "{cap_prefix}REFUTED width={width} witness input=[{}] original={} optimised={}",
+                                ins.join(","), va, vb
+                            ),
                         });
                     }
                     Verdict::Inconclusive { reason } => {
@@ -1673,7 +1804,7 @@ pub fn pct(n: usize, d: usize) -> String {
     }
 }
 
-pub fn render_pair_text(left: &VdgModule, right: &VdgModule, r: &TierReport) -> String {
+pub fn render_pair_text(left: &VdgModule, right: &VdgModule, r: &TierReport, repairs: &[AutoRepair]) -> String {
     let mut s = String::new();
     let _ = writeln!(s, "VDG COMPARE {} [{}] vs {} [{}]", left.coverage.label, left.frontend.name(), right.coverage.label, right.frontend.name());
     let _ = writeln!(s, "  functions_compared={} left_only={} right_only={}", r.functions_compared, r.functions_left_only, r.functions_right_only);
@@ -1723,6 +1854,10 @@ pub fn render_pair_text(left: &VdgModule, right: &VdgModule, r: &TierReport) -> 
         r.ui_order_mismatch
     );
     let _ = writeln!(s, "  mismatches={} unproved={} mappings={}", r.mismatches(), r.unproved(), r.mappings.len());
+    let _ = writeln!(s, "  auto_repairs_total={}", repairs.len());
+    for a in repairs {
+        let _ = writeln!(s, "[auto-healed] reverted '{}' to verbatim SSA after {} witness at {}", a.name, a.tier, a.root);
+    }
     if !r.mappings.is_empty() {
         let _ = writeln!(s, "  UNPROVED/DIVERGENT NODE MAPPINGS:");
         for m in r.mappings.iter().take(200) {
@@ -1735,7 +1870,7 @@ pub fn render_pair_text(left: &VdgModule, right: &VdgModule, r: &TierReport) -> 
     s
 }
 
-pub fn render_json(left: &VdgModule, right: Option<&VdgModule>, rep: Option<&TierReport>, per_function: Option<&[FunctionReport]>) -> String {
+pub fn render_json(left: &VdgModule, right: Option<&VdgModule>, rep: Option<&TierReport>, per_function: Option<&[FunctionReport]>, repairs: &[AutoRepair]) -> String {
     let mut s = String::from("{\n");
     let _ = write!(s, "  \"version\": 1,\n");
     let _ = write!(s, "  \"left\": {},\n", module_json(left));
@@ -1744,6 +1879,8 @@ pub fn render_json(left: &VdgModule, right: Option<&VdgModule>, rep: Option<&Tie
     } else {
         let _ = write!(s, "  \"right\": null,\n");
     }
+    let _ = write!(s, "  \"auto_repairs\": {},\n", auto_repairs_json(repairs));
+    let _ = write!(s, "  \"auto_repairs_total\": {},\n", repairs.len());
     if let Some(r) = rep {
         let _ = writeln!(s, "  \"pair\": {{");
         let _ = writeln!(s, "    \"functions_compared\": {},", r.functions_compared);
@@ -1769,6 +1906,7 @@ pub fn render_json(left: &VdgModule, right: Option<&VdgModule>, rep: Option<&Tie
         let _ = writeln!(s, "    \"egraph_proved\": {}, \"egraph_capped\": {}, \"vdp_proved\": {}, \"vdp_bounded\": {}, \"refuted\": {}, \"inconclusive\": {},",
             r.int_egraph_proved, r.int_egraph_capped, r.int_vdp_proved, r.int_vdp_bounded, r.int_pairs_refuted, r.int_pairs_inconclusive);
         let _ = writeln!(s, "    \"mismatches\": {}, \"unproved\": {},", r.mismatches(), r.unproved());
+        let _ = writeln!(s, "    \"auto_repairs\": {}, \"auto_repairs_total\": {},", auto_repairs_json(repairs), repairs.len());
         let _ = writeln!(s, "    \"mappings\": [");
         for (i, m) in r.mappings.iter().enumerate() {
             let comma = if i + 1 == r.mappings.len() { "" } else { "," };
@@ -1949,6 +2087,60 @@ mod tests {
             EgOutcome::Capped { reason } => assert!(reason.contains("module wall-clock"), "module cap reason: {reason}"),
             other => panic!("expired module deadline must cap: {other:?}"),
         }
+    }
+
+    fn repair_fn(name: &str, wrong: bool) -> Function {
+        Function {
+            name: name.into(),
+            params: vec![crate::lila_ssa::Param { name: "x".into(), ty: SsaTy::I32 }],
+            ret: SsaTy::I32,
+            entry: 0,
+            blocks: vec![Block {
+                id: 0,
+                insts: vec![
+                    Inst { dst: 1, ty: SsaTy::I32, kind: InstKind::Const(ConstVal::I32(1)) },
+                    Inst {
+                        dst: 2,
+                        ty: SsaTy::I32,
+                        kind: InstKind::IntBin {
+                            op: if wrong { IntOp::Sub } else { IntOp::Add },
+                            lhs: 0,
+                            rhs: 1,
+                        },
+                    },
+                ],
+                term: crate::lila_ssa::Term::Ret(Some(2)),
+            }],
+        }
+    }
+    fn repair_mod(names: &[&str], wrong: bool) -> Module {
+        Module {
+            version: 1,
+            entity_count: 0,
+            tf_types: vec![],
+            drawq_count: 0,
+            functions: names.iter().map(|n| repair_fn(n, wrong)).collect(),
+        }
+    }
+
+    #[test]
+    fn e10_2_repair_cap_exactly_three_and_passes_start_at_one() {
+        let pre = repair_mod(&["f1", "f2", "f3"], false);
+        let mut post = repair_mod(&["f1", "f2", "f3"], true);
+        let out = auto_repair_modules(&pre, &mut post, MAX_AUTO_REPAIR_PASSES)
+            .expect("three broken functions must repair in three passes");
+        assert_eq!(out.repairs.len(), 3);
+        assert_eq!(out.repairs.iter().map(|r| r.pass).collect::<Vec<_>>(), vec![1, 2, 3]);
+        assert_eq!(post.functions, pre.functions, "each repaired function is verbatim pre SSA");
+        assert!(out.report.mappings.iter().all(|m| !(m.tier == 1 && m.reason.contains("REFUTED"))));
+
+        let pre4 = repair_mod(&["f1", "f2", "f3", "f4"], false);
+        let mut post4 = repair_mod(&["f1", "f2", "f3", "f4"], true);
+        let err = auto_repair_modules(&pre4, &mut post4, MAX_AUTO_REPAIR_PASSES)
+            .expect_err("a fourth broken function must exceed the hard cap");
+        assert_eq!(err.matches("[auto-healed]").count(), 3, "cap is exactly 3 passes: {err}");
+        assert!(err.contains("f4@b0.ret"), "surviving observable must be named: {err}");
+        assert_eq!(post4.functions.iter().filter(|f| pre4.functions.contains(f)).count(), 3);
     }
 
     #[test]

@@ -253,6 +253,77 @@ and the JSON counters:
   per root, not a per-rule-name breakdown. The per-module deadline is per
   `compare()` call; `compare_per_function` makes one call per function.
 
+## E10.2 — static VDG auto-repair loop (revert implicated functions to verbatim SSA)
+
+- `lilac vdg --left <file> --right <file> --repair` now repairs a refuted
+  right module instead of only exiting on it. The repair engine is
+  `opt::vdg::auto_repair_modules`: `pre` is the verbatim unoptimized module
+  (the left/reference lowering or E2's pre-optimization module) and `post` is
+  the candidate lowering. Each pass lifts both modules fresh, compares Tier 1,
+  takes the first Tier-1 REFUTED observable in deterministic order, and reverts
+  only the function that owns that root to the verbatim `pre` function using
+  `opt::equiv::restore_verbatim` (the existing E2 restore path; no second
+  lowering path). No code is synthesized and no float rule is touched.
+- Hard cap: `MAX_AUTO_REPAIR_PASSES = 3`; pass numbers start at 1. A repaired
+  root must appear in the final comparison's PROVED set (`int_proved_nodes`).
+  If any refuted observable survives after pass 3, the run fails with each
+  surviving root and its reason, including the VDP replay witness
+  (`input=[...] original=... optimised=...`). The cap and pass numbering are
+  covered by Rust unit test
+  `opt::vdg::tests::e10_2_repair_cap_exactly_three_and_passes_start_at_one`.
+- Repair log line (exact shape, one per repair, build order):
+  `[auto-healed] reverted 'name' to verbatim SSA after tier1 witness at root`.
+  `BuildReport` carries `auto_repairs` (`{name, root, tier, reason, pass}`) and
+  `auto_repairs_total`; `print_build_report` prints the lines and
+  `auto_repairs_total=N`. The VDG `--json` report has the same
+  `auto_repairs` / `auto_repairs_total` fields at top level and inside `pair`
+  (default empty/0 for report-only runs). The browser compiler JSON also
+  carries both fields.
+- `lilac vdg --repair` is opt-in so existing report-only gates keep their
+  behaviour. The ordinary build path runs the same loop only when
+  `LILA_E10_2_BUILD_REPAIR=1` is set; default builds are byte-for-byte
+  unchanged. Reason for opt-in: the pre-optimization vs post-optimization CFG
+  can rewrite branch/block structure, so a whole-module VDG compare of those
+  two forms is not safe to run on every build (Turbo Rush pre/post showed 26
+  false branch-condition refutes); the pair verifier and the E10.2 fixtures
+  compare stable CFGs. `LILA_E10_2_SABOTAGE=no-revert` skips the verbatim
+  replace and prints a landed marker for the gate sabotage leg.
+- Fixtures: `tests/e10/repair_green_{a,b}.lila` (equivalent `x*(x+1)` vs
+  `x*x+x`), `tests/e10/repair_{a,b}.lila` (`x*(x+1)` vs wrong `x*(x-1)`),
+  `tests/e10/repair_cap_{a,b}.lila` (four refuted functions), and
+  `tests/e10/repair_build.lila` (`x + (2 + 3)` for the opt-in build leg).
+- Measured on this tree (base `2a9ae0c`):
+  - Green pair: `lilac vdg --repair --strict` exits 0, Tier1 1/1 PROVED by
+    e-graph, `auto_repairs_total=0`, no `[auto-healed]` line; `lilac build`
+    of the green fixture exits 0 with `auto_repairs_total=0`.
+  - Repairable pair: exits 0, exactly one repair
+    `update@b0.store5` (`name=update`, `tier=tier1`, `pass=1`, witness
+    `input=[1] original=2 optimised=0`); final Tier1 1/1 PROVED, refuted=0,
+    mismatches=0, unproved=0; log has the exact line once.
+  - Cap fixture: four refuted functions (`r1`..`r4`); passes 1..3 revert
+    `r1`, `r2`, `r3`, then exits 3 naming surviving `r4@b0.store3` with
+    witness (`input=[0] original=1 optimised=65535`).
+  - Opt-in build leg (`LILA_E10_2_BUILD_REPAIR=1 LILA_SABOTAGE_FOLD=1 lilac
+    build tests/e10/repair_build.lila`): exits 0, one exact `[auto-healed]`
+    line for `update@b0.store5`, `auto_repairs_total=1` in BuildReport.
+  - Real Turbo Rush pair with `--repair`: exits 0, `auto_repairs_total=0`,
+    Tier1 **103/103 proved**, `egraph_proved=103`, `egraph_capped=0`,
+    `vdp_proved=0`, `vdp_bounded=0`, refuted=0, mismatches=0, unproved=0.
+  - `scripts/test_e10_2.sh`: normal **PASS=11 FAIL=0**; `--sabotage` disables
+    the revert (`LILA_E10_2_SABOTAGE=no-revert`), prints the landed marker,
+    VDG exits 3 after 3 passes with `update@b0.store5` surviving and its
+    witness named, and the gate exits 1.
+- Honest limits: the loop fixes only Tier-1 integer/bool observable refutes
+  where the unoptimized verbatim function is available on the left/pre side; it
+  does not synthesize code, does not repair Tier 2 float/Q32 divergence or
+  Tier 3 effect order, and cannot fix a bug that exists in the verbatim
+  lowering itself. One pass reverts the whole owning function (not individual
+  instructions), so at most three distinct functions can be repaired per
+  module run; a fourth refuted function fails loudly. A repaired root that is
+  not PROVED after the revert fails the build. The default build path keeps
+  E2's existing auto-repair only; the E10.2 VDG build loop is opt-in as noted
+  above.
+
 ## What is not built (not claimed as covered)
 
 - **Universal GameHost DifferentialDriver**: no `DifferentialHost` trait, no

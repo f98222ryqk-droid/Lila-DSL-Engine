@@ -4404,3 +4404,63 @@ Heavy gate note: the first `test_turbo_rush_full.sh` run was interrupted by a Cl
   vdp_proved, never egraph_proved); `rules_applied` is a per-root count, not
   per-rule-name breakdown; per-module wall deadline is per `compare()` call.
   No golden, web cart, generated file, or existing gate script was changed.
+
+## Slice E10.2 — static VDG auto-repair loop (2026-12-30)
+
+- `opt/vdg.rs`: added `AutoRepair`, `AutoRepairOutcome`,
+  `MAX_AUTO_REPAIR_PASSES = 3`, and `auto_repair_modules(pre, post, max)`.
+  Each pass lifts verbatim `pre` and candidate `post` fresh, compares Tier 1,
+  reverts only the owning function of the first REFUTED root via the E2
+  primitive `opt::equiv::restore_verbatim`, and re-verifies from scratch.
+  Repaired roots must be in the final PROVED set; surviving refutes after pass
+  3 return an error naming every root and witness. REFUTED mappings now keep
+  the VDP replay witness (`input=[...] original=... optimised=...`).
+  `TierReport.int_proved_nodes` tracks proved root ids. Added JSON/text
+  `auto_repairs`, `auto_repairs_total` fields.
+- `opt/equiv.rs`: factored the E2 restore into `restore_verbatim` and reused
+  it; E2 behavior unchanged.
+- `lib.rs`: `BuildReport` gains `auto_repairs` and `auto_repairs_total`;
+  `print_build_report` prints the exact `[auto-healed] reverted 'name' to
+  verbatim SSA after tier1 witness at root` lines and `auto_repairs_total=N`;
+  browser compiler JSON adds both fields. Build loop is opt-in via
+  `LILA_E10_2_BUILD_REPAIR=1` because pre/post optimized Turbo CFG produces 26
+  false branch-condition refutes under whole-module VDG; default builds remain
+  byte-identical and keep E2 auto-repair only.
+- `main.rs`: `lilac vdg --repair` opt-in repair mode; default report-only path
+  unchanged so existing gates stay intact. `LILA_E10_2_SABOTAGE=no-revert`
+  makes the revert a no-op for the gate sabotage leg.
+- New fixtures `tests/e10/repair_green_{a,b}.lila`, `repair_{a,b}.lila`,
+  `repair_cap_{a,b}.lila`, `repair_build.lila`; new gate
+  `scripts/test_e10_2.sh`.
+- Measured:
+  - green pair `x*(x+1)` vs `x*x+x`: Tier1 1/1 proved by e-graph,
+    auto_repairs_total=0, exit 0; `lilac build` green cart exit 0,
+    auto_repairs_total=0, no `[auto-healed]` line.
+  - repairable pair `x*(x+1)` vs `x*(x-1)`: exit 0, exactly 1 repair
+    (name update, root update@b0.store5, tier tier1, pass 1, witness
+    input=[1] original=2 optimised=0), re-verified PROVED 1/1, mismatches 0,
+    unproved 0; exact `[auto-healed]` line once.
+  - cap fixture 4 refuted functions: exits 3 after exactly 3 `[auto-healed]`
+    lines, names surviving `r4@b0.store3` with witness.
+  - opt-in build leg (`LILA_E10_2_BUILD_REPAIR=1 LILA_SABOTAGE_FOLD=1` on
+    repair_build.lila `x+(2+3)`): exits 0, one `[auto-healed]` line for
+    update@b0.store5, `auto_repairs_total=1`; E2 summary shows no REFUTED after.
+  - real Turbo Rush pair with `--repair`: exit 0, auto_repairs_total=0, Tier1
+    103/103 proved, egraph_proved=103, egraph_capped=0, vdp_proved=0,
+    vdp_bounded=0, refuted=0, mismatches=0, unproved=0.
+  - `test_e10_2.sh`: normal PASS=11 FAIL=0; `--sabotage` (no-revert) VDG rc=3
+    after 3 passes naming surviving update@b0.store5 with witness; gate exits 1.
+  - unit test `e10_2_repair_cap_exactly_three_and_passes_start_at_one`: pass
+    (3 functions repaired with pass 1,2,3; 4th function errors with exactly 3
+    `[auto-healed]` lines and names f4@b0.ret).
+- Battery: cargo test --release 470 lib + 195 bin pass (2 ignored) with
+  isolated TMPDIR; state gate 90/90 hashes + 9/9 snapshots; fp rules PASS;
+  render gate --strict ALL GREEN; freeze goldens 124 files zero drift; export
+  checks PASS=34 FAIL=0; test_e10_1 normal PASS=10 FAIL=0 and --sabotage rc=1
+  (VDG rc=3 mismatches=1 refuted=1 egraph_proved=2, root
+  update@b0.store5 named REFUTED with witness); test_vdg_gate untouched
+  PASS=21 FAIL=1 on its known stale Turbo Rush value pin.
+- Honest limits: Tier-1 only; whole-function revert; max 3 functions per
+  module run; cannot repair pre-existing verbatim bugs, Tier2 float/Q32
+  divergence, or Tier3 effect order; no code synthesis; default builds do not
+  run the VDG loop unless `LILA_E10_2_BUILD_REPAIR=1` (reason above).

@@ -522,6 +522,16 @@ fn repair_reason(v: &Verdict, label: &str) -> String {
     } else { String::new() }
 }
 
+/// Slice E2 restore primitive, reused by E10.2: replace the function named
+/// `name` in `post` with its verbatim pre-optimization lowering from `pre`.
+/// Returns false when either function is absent (no guessing, no synthesis).
+pub fn restore_verbatim(pre: &Module, post: &mut Module, name: &str) -> bool {
+    let Some(orig) = pre.functions.iter().find(|f| f.name == name) else { return false };
+    let Some(slot) = post.functions.iter_mut().find(|f| f.name == name) else { return false };
+    *slot = orig.clone();
+    true
+}
+
 /// Run the oracle over a module transition `pre` -> `post`.
 /// Auto-repair restores the verbatim `pre` lowering for any function whose
 /// shipped pair (whole-function, expression, or recorded integer rewrite) is
@@ -669,11 +679,7 @@ pub fn check_and_repair(
         return rep;
     }
     for name in &restore {
-        if let Some(orig) = pre_by_name.get(name.as_str()) {
-            if let Some(slot) = post.functions.iter_mut().find(|f| &f.name == name) {
-                *slot = (*orig).clone();
-            }
-        }
+        restore_verbatim(pre, post, name);
     }
     rep
 }
