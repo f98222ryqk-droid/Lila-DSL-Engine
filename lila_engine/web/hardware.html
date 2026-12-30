@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>LILA hardware report</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: #06080c; color: #e6edf3; font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 880px; margin: 0 auto; padding: 14px 12px 32px; }
+  header h1 { margin: 0 0 4px; font-size: 20px; letter-spacing: .01em; }
+  header p { margin: 0 0 10px; color: #9fb0c7; font-size: 13px; }
+  .card { background: #10151f; border: 1px solid #263042; border-radius: 10px; padding: 12px; margin: 12px 0; }
+  .card h2 { margin: 0 0 10px; font-size: 16px; color: #9fd0ff; }
+  .row { display: grid; grid-template-columns: minmax(140px, 36%) 1fr; gap: 4px 12px; padding: 5px 0; border-bottom: 1px solid #1a2230; font-size: 14px; }
+  .row:last-of-type { border-bottom: 0; }
+  .row .k { color: #8fa3bd; }
+  .row .v { overflow-wrap: anywhere; word-break: break-word; font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 13px; }
+  .verdict { display: inline-block; padding: 2px 10px; border-radius: 999px; font-weight: 700; font-size: 14px; border: 1px solid currentColor; }
+  .verdict.pass { color: #22c55e; background: rgba(34, 197, 94, .12); }
+  .verdict.fail { color: #ef4444; background: rgba(239, 68, 68, .12); }
+  .big { font-size: 16px; font-weight: 600; }
+  .hint { color: #8fa3bd; font-size: 12px; margin: 8px 0 0; }
+  button { appearance: none; background: #1a3a5e; color: #dbeafe; border: 1px solid #3b82f6; border-radius: 8px; padding: 11px 14px; font: inherit; font-weight: 600; cursor: pointer; min-height: 44px; }
+  button:active { background: #15304d; }
+  #copy-status { display: inline-block; margin-left: 8px; color: #9fb0c7; font-size: 13px; vertical-align: middle; }
+  pre#report-json { margin: 10px 0 0; padding: 10px; background: #070a10; border: 1px solid #1f2937; border-radius: 8px; font: 12px/1.4 ui-monospace, "SF Mono", Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; overflow-x: hidden; max-height: 60vh; overflow-y: auto; }
+  @media (max-width: 520px) {
+    main { padding: 10px 8px 28px; }
+    .row { grid-template-columns: 1fr; gap: 0; }
+    .row .k { margin-top: 6px; }
+    .card { padding: 10px; }
+    button { width: 100%; }
+    #copy-status { display: block; margin: 6px 0 0; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>LILA engine on this device</h1>
+    <p>Static report from <code>web/hardware.html</code>. No build step, no server, no external requests. <span id="overall-status">running…</span></p>
+  </header>
+
+  <section class="card" id="sec-device">
+    <h2>1 · This device</h2>
+    <div class="row"><span class="k">User agent</span><span class="v" id="dev-ua">…</span></div>
+    <div class="row"><span class="k">Platform</span><span class="v" id="dev-platform">…</span></div>
+    <div class="row"><span class="k">Logical cores</span><span class="v" id="dev-cores">…</span></div>
+    <div class="row"><span class="k">Device memory</span><span class="v" id="dev-memory">…</span></div>
+    <div class="row"><span class="k">Screen size</span><span class="v" id="dev-screen">…</span></div>
+    <div class="row"><span class="k">Device pixel ratio</span><span class="v" id="dev-dpr">…</span></div>
+    <div class="row"><span class="k">Looks like</span><span class="v big" id="dev-kind">…</span></div>
+  </section>
+
+  <section class="card" id="sec-graphics">
+    <h2>2 · Graphics hardware</h2>
+    <div class="row"><span class="k">WebGPU status</span><span class="v" id="gpu-status">…</span></div>
+    <div class="row"><span class="k">WebGPU adapter</span><span class="v" id="gpu-adapter">…</span></div>
+    <div class="row"><span class="k">Fallback adapter</span><span class="v" id="gpu-fallback">…</span></div>
+    <div class="row"><span class="k">WebGPU vendor</span><span class="v" id="gpu-vendor">…</span></div>
+    <div class="row"><span class="k">WebGPU architecture</span><span class="v" id="gpu-architecture">…</span></div>
+    <div class="row"><span class="k">WebGPU device</span><span class="v" id="gpu-device">…</span></div>
+    <div class="row"><span class="k">WebGPU description</span><span class="v" id="gpu-description">…</span></div>
+    <div class="row"><span class="k">maxStorageBufferBindingSize</span><span class="v" id="gpu-limit-storage">…</span></div>
+    <div class="row"><span class="k">maxBufferSize</span><span class="v" id="gpu-limit-buffer">…</span></div>
+    <div class="row"><span class="k">maxComputeWorkgroupStorageSize</span><span class="v" id="gpu-limit-workgroup">…</span></div>
+    <div class="row"><span class="k">WebGL2 renderer</span><span class="v" id="gl-renderer">…</span></div>
+    <div class="row"><span class="k">WebGL2 vendor</span><span class="v" id="gl-vendor">…</span></div>
+    <div class="row"><span class="k">WebGL2 status</span><span class="v" id="gl-status">…</span></div>
+  </section>
+
+  <section class="card" id="sec-cart">
+    <h2>3 · Cart run (fixed cart, fixed frames)</h2>
+    <div class="row"><span class="k">Measured state hash</span><span class="v big"><span id="cart-hash">…</span> <span id="hash-verdict" class="verdict">…</span></span></div>
+    <div class="row"><span class="k">Pinned expected hash</span><span class="v" id="cart-expected">…</span></div>
+    <div class="row"><span class="k">Frame count</span><span class="v" id="cart-frames">…</span></div>
+    <div class="row"><span class="k">Mean frame time</span><span class="v" id="cart-mean">…</span></div>
+    <div class="row"><span class="k">Median frame time</span><span class="v" id="cart-median">…</span></div>
+    <div class="row"><span class="k">Worst frame</span><span class="v" id="cart-worst">…</span></div>
+    <div class="row"><span class="k">Wasm size loaded</span><span class="v" id="cart-wasm-size">…</span></div>
+    <div class="row"><span class="k">Cart file</span><span class="v" id="cart-file">…</span></div>
+    <p class="hint">Deterministic path: web/lila.wasm, no input, no audio pull, 120 frames, same state hash as the native runner. Timings are single-run browser measurements.</p>
+  </section>
+
+  <section class="card" id="sec-report">
+    <h2>4 · Report JSON</h2>
+    <button id="copy-report" type="button">Copy report JSON to clipboard</button><span id="copy-status" role="status"></span>
+    <pre id="report-json">…</pre>
+  </section>
+</main>
+<script src="./hardware.js" defer></script>
+</body>
+</html>

@@ -4137,3 +4137,45 @@ Heavy gate note: the first `test_turbo_rush_full.sh` run was interrupted by a Cl
   from `lila_engine/` (or by absolute path) passes. Left unchanged per scope.
 - **NOT VERIFIED**: nothing else; `.lilacache/` ignore checked with
   `git check-ignore -v` (`.gitignore:20:.lilacache/`).
+
+## 2026-12-29 — A10 static hardware report page (Agent-A)
+
+- **What**: `web/hardware.html` + `web/hardware.js` — a static page with no
+  build step, no server and no external URL. It reports (1) `userAgent`,
+  `platform`, `hardwareConcurrency`, `deviceMemory` when present, screen size,
+  DPR and a device family label (Apple Silicon / Intel / ARM64 / something
+  else) with guesses marked as guesses; (2) WebGPU adapter presence/null,
+  fallback flag, vendor/architecture/device/description and the three top
+  limits, plus WebGL2 renderer/vendor from `WEBGL2_debug_renderer_info` (plain
+  RENDERER/VENDOR fallback when the extension is hidden); (3) one fixed cart
+  `web/ui_kit.libyte` on `web/lila.wasm` for 120 frames with no input and no
+  audio pull (same path as `scripts/wasm_diff.mjs` / runner `--state-hash-abi`),
+  showing state hash, frame count, mean/median/worst ms, loaded Wasm size and
+  PASS/FAIL in green/red against the pinned hash; (4) the full report JSON on
+  the page and a copy-to-clipboard button. Pin: `0x864B4C62684CA0BC`
+  (wasm_diff END and native runner agree). Layout is phone-readable at 390 px.
+- **Gate**: new `scripts/test_hardware_page.sh` +
+  `scripts/hardware_page_test.mjs`. Normal: **PASS=29 FAIL=0** (9 static/pin/
+  preflight + 20 Playwright checks in headless Chromium from a local static
+  server). `--sabotage`: rewrites the served pin to
+  `0x864B4C62684CA0BD`, marker `SABOTAGE pin broken` lands, page renders FAIL
+  in red (`rgb(239, 68, 68)`), measured hash stays `0x864B4C62684CA0BC`,
+  harness PASS=6 FAIL=0, gate exits 1 (`SABOTAGE OK`). Playwright preflight
+  OK (`build/playwright/node_modules/playwright`).
+- **Cloud machine report** (headless Chromium 161 on Linux x86_64, no GPU):
+  cores=4, deviceMemory=16 GB, screen=390x844 at DPR 2 (Playwright test
+  viewport, not physical screen), kind="Intel / AMD x86-64 (guess)";
+  `navigator.gpu` present but `requestAdapter()` returned null (no adapter,
+  fallback flag unknown); WebGL2 available, `WEBGL2_debug_renderer_info`
+  missing, plain strings renderer="WebKit WebGL", vendor="WebKit";
+  cart hash `0x864B4C62684CA0BC` PASS green, mean 0.313 ms, median 0.200 ms,
+  worst 6.300 ms (frame 1), Wasm 1,179,195 B, cart 4,450 B; JSON 3,222 chars;
+  clipboard copy verified; no horizontal overflow at 390 px.
+- **Decision**: cart `web/ui_kit.libyte` and 120 frames chosen (cart already in
+  `web/`, fast on a phone, deterministic; pin matches wasm_diff + native
+  runner). Gate sources optional `$HOME/.lila_browser_env` (fontconfig +
+  Chromium libs) like the other browser gates.
+- **NOT VERIFIED**: real Mac / iPhone / Safari hardware strings and
+  `deviceMemory` behaviour; WebGPU adapter or fallback info on a real GPU;
+  iOS Safari clipboard permission path (page has a fallback copy command);
+  the Vercel deployment itself.
