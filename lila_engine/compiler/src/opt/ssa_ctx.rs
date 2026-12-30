@@ -188,7 +188,7 @@ pub const KNOWN_SHIM_OPS: &[&str] = &[
     "dom_audio_destination", "dom_audio_render",
     "dom_input_begin_frame", "dom_input_key_down", "dom_input_key_pressed",
     "dom_input_touch_active", "dom_input_touch_phase", "dom_input_touch_x", "dom_input_touch_y",
-    "dom_input_request_animation_frame", "dom_input_now_ms", "dom_js",
+    "dom_input_request_animation_frame", "dom_input_now_ms", "dom_js", "jsrt",
 ];
 
 fn shim_op_of(name: &str) -> Option<String> {
@@ -1041,7 +1041,7 @@ pub fn detect_mosaic(m: &Module, meta: &Meta, flags: Flags) -> MosaicReport {
                         } else if op.starts_with("dom_audio_") {
                             r.audio = true;
                             kinds.insert("audio".into());
-                        } else if op.starts_with("dom_input_") || op == "dom_js" || op == "dom_present" {
+                        } else if op.starts_with("dom_input_") || op == "dom_js" || op == "jsrt" || op == "dom_present" {
                             // input / JS bridge / bare present: no geometry path
                         } else if op.starts_with("dom_") {
                             // WebGL geometry/state → meshlet path

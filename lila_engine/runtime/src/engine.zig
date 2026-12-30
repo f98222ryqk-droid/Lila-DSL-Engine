@@ -69,6 +69,8 @@ inline fn profLeave(fi: u32, t0: u64) void {
     }
 }
 
+pub fn dbgVm(k: i32) i32 { return vm.dbgInfo(@intCast(@max(0, k))); }
+
 pub fn init(blob: []const u8) i32 {
     // v7: SRAM survives re-init (hi-scores persist across in-game restarts
     // — the "battery-backed" region). Everything else resets to zero.

@@ -521,7 +521,7 @@ fn dom_call_sig(name: &str) -> Option<(usize, &'static [usize], VT)> {
         "dom_input_touch_y" => (0, &[], flt),
         "dom_input_request_animation_frame" => (0, &[], int),
         "dom_input_now_ms" => (0, &[], flt),
-        "dom_js" => (6, &[], flt),
+        "dom_js" | "jsrt" => (6, &[], flt),
         // Slice 2b UI controls (selectors 66..99, OutArena state)
         "dom_ui_set_text" => (3, &[], void),
         "dom_ui_text_char" => (2, &[], void),
@@ -660,7 +660,7 @@ pub(crate) fn check_builtin(name: &str, args: &[Expr], env: &[(String, VT)], f: 
             }
             Ok(if sig.ret == crate::host_surface::HT::V { VT::Fixed } else { VT::F32 })
         }
-        _ if name.starts_with("dom_") => {
+        _ if name.starts_with("dom_") || name == "jsrt" => {
             let (arity, arrs, ret) = dom_call_sig(name)
                 .ok_or_else(|| format!("line {}: {} is not a liblila_dom intrinsic", crate::diag::cur_pos(), name))?;
             if args.len() != arity {

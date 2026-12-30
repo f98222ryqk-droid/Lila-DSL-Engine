@@ -4,6 +4,11 @@
       "source": "/",
       "destination": "/js_cart.html?live=1&gl=real&cart=turbo_rush_html.libyte&wasm=lila_domjs_glreal.wasm",
       "permanent": false
+    },
+    {
+      "source": "/js_cart_ssa",
+      "destination": "/js_cart_ssa.html?live=1&gl=real&cart=turbo_rush_ssa_html.libyte&wasm=lila_domjs_ssa.wasm",
+      "permanent": false
     }
   ]
 }

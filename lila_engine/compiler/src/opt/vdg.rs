@@ -653,7 +653,7 @@ impl<'a> FnLift<'a> {
                     return token(EffectKind::Rng, format!("native:{op}"));
                 }
                 // dom_js selector 40 is Math.random in runtime/src/dom_js.zig.
-                if op == "dom_js" && self.dom_js_selector_is(args, 40) {
+                if (op == "dom_js" || op == "jsrt") && self.dom_js_selector_is(args, 40) {
                     return token(EffectKind::Rng, "dom_js:math_random".into());
                 }
                 None

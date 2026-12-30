@@ -1571,7 +1571,7 @@ impl<'a> Gen<'a> {
                     self.gen_host_call(name, args, env, f, refs, false)?;
                     return Ok(());
                 }
-                if name.starts_with("dom_") {
+                if name.starts_with("dom_") || name == "jsrt" {
                     self.gen_dom_call(name, args, env, f, refs, false)?;
                     return Ok(());
                 }
@@ -2554,7 +2554,7 @@ impl<'a> Gen<'a> {
             "dom_input_touch_y" => (62, 2),
             "dom_input_request_animation_frame" => (63, 1),
             "dom_input_now_ms" => (64, 2),
-            "dom_js" => (65, 2),
+            "dom_js" | "jsrt" => (65, 2),
             "dom_ui_set_text" => (66, 0),
             "dom_ui_text_char" => (67, 0),
             "dom_ui_text_key" => (68, 0),
@@ -2675,7 +2675,7 @@ impl<'a> Gen<'a> {
         };
         let aux = name.starts_with("dom_canvas_") || name.starts_with("dom_audio_") || name.starts_with("dom_input_");
         let is_ui = name.starts_with("dom_ui_");
-        let state_arr = if name == "dom_js" { "__dom_ro" } else if aux { "__dom_aux" } else { "__dom_state" };
+        let state_arr = if name == "dom_js" || name == "jsrt" { "__dom_ro" } else if aux { "__dom_aux" } else { "__dom_state" };
         let state_id: i32 = if is_ui { 0 } else {
             *self.arrs.get(&(GLOBAL_ENT, state_arr.to_string()))
                 .ok_or_else(|| crate::diag::internal(&format!("missing hidden {} array", state_arr)))? as i32
@@ -3232,7 +3232,7 @@ impl<'a> Gen<'a> {
                 if name.starts_with("host_") {
                     return self.gen_host_call(name, args, env, f, refs, true);
                 }
-                if name.starts_with("dom_") {
+                if name.starts_with("dom_") || name == "jsrt" {
                     return self.gen_dom_call(name, args, env, f, refs, true);
                 }
                 match name.as_str() {
@@ -5622,6 +5622,19 @@ pub fn gen_ssa(ctx: &Ctx, module: &crate::lila_ssa::Module) -> Result<Code, Stri
                         if !dst_void { g.reg_store_end(inst.dst); }
                     }
                     InstKind::Native { op, refs, args } => {
+                        if op == "jsrt" || op == "dom_js" {
+                            let st_id = g.ctx.arrays.iter().position(|a| a.ent == GLOBAL_ENT && a.name == "__dom_ro")
+                                .ok_or_else(|| "ssa codegen: hidden __dom_ro array missing".to_string())? as i32;
+                            if !dst_void { g.reg_store_begin(inst.dst); }
+                            for a in args { g.reg_load(*a); }
+                            g.instrs.push(Instr::abc(OP_DOM_OP, 65, st_id, 0));
+                            if dst_void {
+                                g.instrs.push(Instr::new(OP_DROP));
+                            } else {
+                                g.reg_store_end(inst.dst);
+                            }
+                            continue;
+                        }
                         if op.starts_with("host_") {
                             let sig = crate::host_surface::lookup(op)
                                 .ok_or_else(|| format!("ssa codegen: unknown host intrinsic '{}' for fn '{}'", op, f.name))?;
@@ -5632,9 +5645,10 @@ pub fn gen_ssa(ctx: &Ctx, module: &crate::lila_ssa::Module) -> Result<Code, Stri
                                 .ok_or_else(|| "ssa codegen: hidden __dom_ro array missing".to_string())? as i32;
                             if !dst_void { g.reg_store_begin(inst.dst); }
                             let mut pushed = 0usize;
-                            g.push_const(sig.op as i32);
+                            // dom_js.exec reads the opcode (and math sub-op) as f32 bits.
+                            g.push_const((sig.op as f32).to_bits() as i32);
                             pushed += 1;
-                            if sig.op == 39 { g.push_const(sig.sub as i32); pushed += 1; }
+                            if sig.op == 39 { g.push_const((sig.sub as f32).to_bits() as i32); pushed += 1; }
                             for a in args { g.reg_load(*a); pushed += 1; }
                             while pushed < 6 { g.push_const(0); pushed += 1; }
                             g.instrs.push(Instr::abc(OP_DOM_OP, 65, st_id, 0));

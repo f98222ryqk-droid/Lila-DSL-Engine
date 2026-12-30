@@ -122,6 +122,21 @@ inline fn st() *State {
 /// on native builds, so an AOT fn invoked from a v10 parallel worker touches
 /// that worker's state (the v23.2 static mirror was shared across workers —
 /// a latent race this design removes by construction).
+pub fn dbgInfo(k: u32) i32 {
+    const stt = st();
+    return switch (k) {
+        0 => @intFromBool(stt.halted),
+        1 => @intCast(stt.fp),
+        2 => @bitCast(stt.pc),
+        3 => c.last_error,
+        4 => @intCast(c.n_fns),
+        5 => @intCast(stt.sp),
+        6 => @intCast(stt.frames[@min(stt.fp, MAX_FRAMES - 1)].fn_idx),
+        7 => @bitCast(stt.frames[@min(stt.fp, MAX_FRAMES - 1)].ret_pc),
+        else => 0,
+    };
+}
+
 pub fn statePtr() *State {
     return st();
 }

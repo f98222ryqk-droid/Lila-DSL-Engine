@@ -14,7 +14,22 @@
 #![allow(dead_code)]
 
 mod lower;
-pub use lower::{extract_inline_script, lower_html_to_lila, lower_script_to_lila, HostCallSite, LowerReport};
+mod lower_legacy;
+mod dom_html;
+pub use lower::{extract_inline_script, HostCallSite, LowerReport};
+
+/// Slice A12.4: the typed `jsrt` lowering path is selected with
+/// `LILA_JS_JSRT=1`. The default remains the A12.2/A12.3 lowering whose
+/// LILA-SSA statistics are pinned by the earlier slice gates.
+fn jsrt_lowering() -> bool {
+    matches!(std::env::var("LILA_JS_JSRT").ok().as_deref(), Some("1") | Some("true"))
+}
+pub fn lower_script_to_lila(path: &str, text: &str) -> Result<(String, LowerReport), String> {
+    if jsrt_lowering() { lower::lower_script_to_lila(path, text) } else { lower_legacy::lower_script_to_lila(path, text) }
+}
+pub fn lower_html_to_lila(path: &str, html: &str) -> Result<(String, LowerReport), String> {
+    if jsrt_lowering() { lower::lower_html_to_lila(path, html) } else { lower_legacy::lower_html_to_lila(path, html) }
+}
 
 use std::collections::BTreeMap;
 

@@ -126,6 +126,7 @@ const BUILTIN_CALLS: &[&str] = &[
     "dom_input_touch_active", "dom_input_touch_phase", "dom_input_touch_x",
     "dom_input_touch_y", "dom_input_request_animation_frame", "dom_input_now_ms",
     "dom_js",
+    "jsrt",
     "dom_ui_set_text", "dom_ui_text_char", "dom_ui_text_key", "dom_ui_text_shift",
     "dom_ui_text_len", "dom_ui_text_char_at", "dom_ui_text_caret", "dom_ui_text_sel",
     "dom_ui_text_submitted", "dom_ui_set_rich", "dom_ui_set_select", "dom_ui_set_slider",

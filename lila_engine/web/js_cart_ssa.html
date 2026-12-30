@@ -1,0 +1,1031 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LILA ENGINE — Turbo Rush SSA cart host</title>
+<style>
+  :root { color-scheme: dark; }
+  html, body {
+    margin: 0; min-height: 100%; background: #05080c; color: #9ad;
+    font: 13px/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    user-select: none; touch-action: manipulation;
+  }
+  main { padding: 16px; display: flex; flex-direction: column; align-items: center; gap: 8px; }
+  body > main > h1 { margin: 0; font-size: 15px; font-weight: 600; color: #9cf; letter-spacing: .04em; }
+  canvas#screen {
+    width: 512px; height: 384px; display: block;
+    image-rendering: pixelated; background: #000;
+  }
+  body > main > #hud { width: 512px; display: flex; gap: 14px; flex-wrap: wrap; justify-content: center; color: #567; letter-spacing: .04em; white-space: nowrap; }
+  body > main > #hud b { color: #9cf; font-weight: 600; }
+  body > main > #controls { color: #678; max-width: 512px; text-align: center; }
+  body > main > #status { color: #456; max-width: 512px; text-align: center; }
+  body > main > #banner { max-width: 512px; padding: 8px 12px; display: none; background: #300; color: #f88; border: 1px solid #a55; }
+  /* manual/embedded mode (?compare=1): only the canvas, for host pages */
+  html.compare, html.compare body { margin: 0; height: 100%; overflow: hidden; }
+  html.compare body { display: block; background: #000; }
+  html.compare body main { padding: 0; gap: 0; display: block; }
+  html.compare h1, html.compare #hud, html.compare #controls, html.compare #status, html.compare #banner { display: none !important; }
+  /* live browser bridge (?live=1): full-window game surface */
+  html.live, html.live body { margin: 0 !important; padding: 0 !important; width: 100%; height: 100%; overflow: hidden !important; display: block !important; min-height: 0 !important; overscroll-behavior: none; }
+  html.live body > main { display: none !important; }
+  html.live #lila-live-root { position: fixed; inset: 0; overflow: hidden; }
+  html.live canvas#c { position: fixed !important; inset: 0 !important; width: 100% !important; height: 100% !important; display: block !important; touch-action: none; background: #000; z-index: 0; }
+</style>
+</head>
+<body>
+<script>if (new URLSearchParams(location.search).get("compare") === "1") document.documentElement.classList.add("compare");</script>
+<main>
+  <h1>LILA ENGINE — browser-JS cart host</h1>
+  <canvas id="screen" width="512" height="384"></canvas>
+  <div id="hud">
+    <span>frame <b id="hud-frame">0</b></span>
+    <span>hash <b id="hud-hash">--------</b></span>
+    <span>runtime <b id="hud-js">-</b></span>
+  </div>
+  <div id="controls">arrows / WASD steer · Space / W / ↑ boost · Enter / X start · P / Esc pause</div>
+  <div id="status">booting…</div>
+  <div id="banner"></div>
+</main>
+<script>
+(() => {
+"use strict";
+
+// Generic host for carts that use the LILA browser-JS runtime (DOM_OP /
+// js_front). It only loads a cart into the engine wasm, feeds the input
+// word and presents the frame the runtime draws (512x384 RGB). There is no
+// game code or game name here.
+//
+//   ?cart=<path>    cart to load (default game.libyte)
+//   ?wasm=<path>    engine wasm with the JS frame surface (default lila_domjs.wasm)
+//   ?compare=1      manual step mode: no rAF loop; window.__JS_COMPARE__
+//                   exposes reset(), step(mask), read()
+//   ?frames=N       run N frames, present the last frame and stop
+
+// Input word bits map to the runtime's DOM key events (bit -> key name):
+// 0 ArrowLeft, 1 ArrowRight, 2 ArrowUp, 3 ArrowDown, 4 Space, 5 w,
+// 6 a, 7 b, 8 Enter, 9 Escape.
+const KEYMAP = {
+  ArrowLeft: 1 << 0, KeyA: 1 << 0,
+  ArrowRight: 1 << 1, KeyD: 1 << 1,
+  ArrowUp: 1 << 2,
+  ArrowDown: 1 << 3, KeyS: 1 << 3,
+  Space: 1 << 4,
+  KeyW: 1 << 5,
+  KeyB: 1 << 7,
+  Enter: 1 << 8, NumpadEnter: 1 << 8, KeyX: 1 << 8,
+  Escape: 1 << 9, KeyP: 1 << 9,
+};
+const ERR_NAMES = {
+  0: "ok", [-1]: "bad magic", [-2]: "bad version", [-3]: "blob too big",
+  [-4]: "truncated", [-5]: "bad huffman", [-6]: "bad header",
+  [-7]: "LIMIT entities", [-8]: "LIMIT fns", [-9]: "LIMIT tables",
+  [-10]: "LIMIT scenes", [-11]: "LIMIT texts", [-12]: "LIMIT sprites",
+  [-13]: "LIMIT sprite verts", [-14]: "LIMIT music", [-15]: "LIMIT sfx",
+  [-16]: "LIMIT anims", [-17]: "LIMIT typed fields", [-18]: "LIMIT pool",
+  [-19]: "LIMIT instrs", [-20]: "LIMIT spawn tf-list", [-21]: "LIMIT entity types",
+};
+
+const q = new URLSearchParams(location.search);
+const compareMode = q.get("compare") === "1";
+const cartUrl = q.get("cart") || "turbo_rush_ssa_html.libyte";
+const wasmUrl = q.get("wasm") || "lila_domjs_ssa.wasm";
+const targetFrames = q.has("frames") ? Math.max(0, Math.floor(Number(q.get("frames")))) : null;
+// Slice E5 clock API: optional initial performance.now() origin (ms), set by a
+// host/compare harness before load (window.__JS_CLOCK_ORIGIN__). The cart reads
+// performance.now() once at script start, so this origin must be set before
+// lila_init(). Must be exactly representable in f32 (the runtime clock cell is
+// f32); a non-exact origin fails loudly instead of silently rounding.
+const clockOriginRaw = window.__JS_CLOCK_ORIGIN__;
+const clockOriginMs = (clockOriginRaw !== undefined && clockOriginRaw !== null && Number.isFinite(Number(clockOriginRaw))) ? Number(clockOriginRaw) : null;
+// Slice D: ?gl=real routes the cart's WebGL calls to a real WebGL context
+// through the host bridge (needs a DOMJS_GLREAL wasm build). The default is
+// the software raster on the 2D canvas (?gl=soft).
+const glReal = q.get("gl") === "real";
+// Slice A11: ?live=1 turns on the generic live browser bridge: real rAF
+// timestamps, native-resolution canvas, mirrored DOM/CSS tree, real WebAudio
+// graph and real pointer/touch/key events. Off by default so every old
+// fixed-step/fixed-size mode and gate stays byte-for-byte unchanged.
+const liveMode = q.get("live") === "1";
+
+const cv = document.getElementById("screen");
+const ctx = glReal ? null : cv.getContext("2d");
+let realGl = null, glBridge = null;
+const live = liveMode ? {
+  root: null, cssEl: null, cssText: "", cssRuleCount: 0, sig: "", nodes: new Map(),
+  canvasHandle: 0, canvasUsed: false, bodyRec: null, nodeCount: 0, snapshotLen: 0,
+  frame: 0, lastT: null, lastDt: 0, rafLog: [], glCalls: 0, glPixels: null,
+  counts: { pointer: 0, click: 0, key: 0, input: 0 },
+  audio: { ctx: null, unlocked: false, error: null, nodes: new Map(), params: new Map(), buffers: new Map(), oscillators: 0, filters: 0, gains: 0, bufsrcs: 0, buffersCreated: 0, started: 0, events: 0 },
+} : null;
+const banner = document.getElementById("banner");
+const statusEl = document.getElementById("status");
+const hudEls = {
+  frame: document.getElementById("hud-frame"),
+  hash: document.getElementById("hud-hash"),
+  js: document.getElementById("hud-js"),
+};
+
+function fail(msg) {
+  if (banner) { banner.style.display = "block"; banner.textContent = msg; }
+  statusEl.textContent = msg;
+  throw new Error(msg);
+}
+
+// ---------------------------------------------------------------- input
+let held = 0, tap = 0;
+addEventListener("keydown", (e) => {
+  const bit = KEYMAP[e.code];
+  if (!bit) return;
+  if (liveMode && /^(INPUT|TEXTAREA|SELECT)$/.test((e.target && e.target.tagName) || "")) {
+    if (e.code === "Enter" || e.code === "Escape") { held |= bit; tap |= bit; }
+    return;
+  }
+  e.preventDefault();
+  held |= bit;
+  tap |= bit;
+});
+addEventListener("keyup", (e) => {
+  const bit = KEYMAP[e.code];
+  if (!bit) return;
+  const editable = liveMode && /^(INPUT|TEXTAREA|SELECT)$/.test((e.target && e.target.tagName) || "");
+  if (!editable) e.preventDefault();
+  held &= ~bit;
+});
+addEventListener("blur", () => { held = 0; tap = 0; });
+function takeMask() {
+  const m = (held | tap) >>> 0;
+  tap = 0;
+  return m;
+}
+
+// ---------------------------------------------------------------- boot
+let ex = null, w = 512, h = 384, framesRun = 0, jsActive = 0, aotInstalled = false, cartAotHash = null;
+function fnv1a64Bytes(bytes) {
+  let h = 0xcbf29ce484222325n;
+  for (let i = 0; i < bytes.length; i++) {
+    h ^= BigInt(bytes[i]);
+    h = (h * 0x100000001b3n) & 0xffffffffffffffffn;
+  }
+  return h;
+}
+let rgba = null, scratch = 0;
+let wasmBytesCache = null, cartBytesCache = null;
+
+async function fetchBytes(name) {
+  const r = await fetch(name);
+  if (!r.ok) fail(`cannot fetch ${name}: HTTP ${r.status}`);
+  return new Uint8Array(await r.arrayBuffer());
+}
+
+// Slice D real-context bridge: the runtime forwards each WebGL call through
+// the env.lila_gl_bridge import; this bridge issues it on the real context.
+// Handles and uniform-slot numbers are allocated by the runtime, so the
+// maps below are keyed by those ids. Strings and bytes are read from wasm
+// memory at call time.
+function makeGlBridge(gl) {
+  const sh = new Map(), pr = new Map(), buf = new Map(), loc = new Map();
+  let nextLoc = 1; // unique per (program, name): one handle per real location
+  let glTimingMs = 0, glTimingCalls = 0;
+  const dv = new DataView(new ArrayBuffer(4));
+  const f = (bits) => { dv.setUint32(0, bits >>> 0, true); return dv.getFloat32(0, true); };
+  const rdStr = (ptr, len) => dec.decode(new Uint8Array(ex.memory.buffer, ptr, len));
+  const L = (h) => loc.get(h) || null;
+  function clearObjects() {
+    for (const o of sh.values()) gl.deleteShader(o);
+    for (const o of pr.values()) gl.deleteProgram(o);
+    for (const o of buf.values()) gl.deleteBuffer(o);
+    sh.clear(); pr.clear(); buf.clear(); loc.clear(); nextLoc = 1;
+  }
+  function reset() {
+    clearObjects();
+    gl.useProgram(null);
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, null);
+    gl.disable(gl.DEPTH_TEST); gl.disable(gl.CULL_FACE); gl.disable(gl.BLEND);
+    gl.viewport(0, 0, cv.width, cv.height);
+    gl.clearColor(0, 0, 0, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  }
+  function copyLog(log, ptr, cap) {
+    const bytes = enc.encode(log || "");
+    const n = Math.min(bytes.length, cap);
+    if (n > 0) new Uint8Array(ex.memory.buffer, ptr, n).set(bytes.subarray(0, n));
+    return n;
+  }
+  function call(op, a, b, c, d, e, f6) {
+    if (window.__JS_TIMING__ !== true) return callRaw(op, a, b, c, d, e, f6);
+    const t0 = performance.now();
+    const r = callRaw(op, a, b, c, d, e, f6);
+    glTimingMs += performance.now() - t0;
+    glTimingCalls++;
+    return r;
+  }
+  function callRaw(op, a, b, c, d, e, f6) {
+    a = a >>> 0; b = b >>> 0; c = c >>> 0; d = d >>> 0; e = e >>> 0; f6 = f6 >>> 0;
+    switch (op) {
+      case 1: sh.set(a, gl.createShader(b | 0)); return 0;
+      case 2: gl.shaderSource(sh.get(a), rdStr(b, c)); return 0;
+      case 3: gl.compileShader(sh.get(a)); return 0;
+      case 4: return gl.getShaderParameter(sh.get(a), b | 0) ? 1 : 0;
+      case 5: return copyLog(gl.getShaderInfoLog(sh.get(a)), b, c);
+      case 6: pr.set(a, gl.createProgram()); return 0;
+      case 7: gl.attachShader(pr.get(a), sh.get(b)); return 0;
+      case 8: gl.linkProgram(pr.get(a)); return 0;
+      case 9: return gl.getProgramParameter(pr.get(a), b | 0) ? 1 : 0;
+      case 10: return copyLog(gl.getProgramInfoLog(pr.get(a)), b, c);
+      case 11: gl.useProgram(a ? (pr.get(a) || null) : null); return 0;
+      case 12: return gl.getAttribLocation(pr.get(a), rdStr(b, c)) >>> 0;
+      case 13: {
+        const l = gl.getUniformLocation(pr.get(a), rdStr(b, c));
+        if (!l) return 0xffffffff;
+        const h = nextLoc++;
+        loc.set(h, l); return h;
+      }
+      case 14: gl.enableVertexAttribArray(a | 0); return 0;
+      case 15: gl.vertexAttribPointer(a | 0, b | 0, c | 0, d !== 0, e | 0, f6 | 0); return 0;
+      case 16: buf.set(a, gl.createBuffer()); return 0;
+      case 17: gl.bindBuffer(a | 0, b ? (buf.get(b) || null) : null); return 0;
+      case 18: gl.bufferData(a | 0, new Float32Array(ex.memory.buffer, b, c >> 2), d | 0); return 0;
+      case 19: gl.bufferData(a | 0, new Uint16Array(ex.memory.buffer, b, c >> 1), d | 0); return 0;
+      case 20: gl.uniformMatrix4fv(L(a), b !== 0, new Float32Array(ex.memory.buffer, c, 16)); return 0;
+      case 21: gl.uniform3f(L(a), f(b), f(c), f(d)); return 0;
+      case 22: gl.uniform3fv(L(a), new Float32Array(ex.memory.buffer, b, 3)); return 0;
+      case 23: gl.uniform4fv(L(a), new Float32Array(ex.memory.buffer, b, c)); return 0;
+      case 24: gl.uniform2f(L(a), f(b), f(c)); return 0;
+      case 25: gl.uniform1f(L(a), f(b)); return 0;
+      case 26: gl.uniform1i(L(a), b | 0); return 0;
+      case 27: gl.clearColor(f(a), f(b), f(c), f(d)); return 0;
+      case 28: gl.clear(a | 0); return 0;
+      case 29: gl.enable(a | 0); return 0;
+      case 30: gl.disable(a | 0); return 0;
+      case 31: gl.viewport(a | 0, b | 0, c | 0, d | 0); return 0;
+      case 32: gl.drawElements(a | 0, b | 0, c | 0, d | 0); return 0;
+      case 33: gl.drawArrays(a | 0, b | 0, c | 0); return 0;
+      default: return 0;
+    }
+  }
+  return { call, reset, timingReset: () => { glTimingMs = 0; glTimingCalls = 0; }, timing: () => ({ ms: glTimingMs, calls: glTimingCalls }) };
+}
+
+function stepFrame(mask) {
+  ex.lila_input_set(mask >>> 0);
+  ex.lila_frame();
+}
+
+function draw() {
+  if (!ex) return;
+  if (glReal) return; // real WebGL context already holds the frame
+  const ptr = ex.lila_js_frame_ptr();
+  if (!ptr) fail("the JS runtime frame is not available");
+  const src = new Uint8Array(ex.memory.buffer, ptr, w * h * 3);
+  for (let i = 0, j = 0; i < w * h; i++, j += 3) {
+    rgba[i * 4] = src[j];
+    rgba[i * 4 + 1] = src[j + 1];
+    rgba[i * 4 + 2] = src[j + 2];
+    rgba[i * 4 + 3] = 255;
+  }
+  ctx.putImageData(new ImageData(rgba, w, h), 0, 0);
+}
+
+function currentFrame() {
+  const dv = new DataView(ex.memory.buffer);
+  const counter = dv.getUint32(ex.lila_mem_ptr() + 0x04, true); // post-increment
+  return counter > 0 ? counter - 1 : 0;
+}
+
+function stateHashHex() {
+  return BigInt.asUintN(64, BigInt(ex.lila_state_hash())).toString(16).toUpperCase().padStart(16, "0");
+}
+
+// Slice C: DOMJS_TRACE WebGL call-stream trace getters (optional exports;
+// disabled builds return enabled=false and zeros). `glTrace()` returns the
+// current frame's call count, FNV-1a-32 digest and canonical JSON-lines
+// stream; `glTraceNext()` drops the current frame's records and starts the
+// next frame (handle/source maps persist).
+function glTraceOn() {
+  return typeof ex.lila_js_gltrace_enabled === "function" && ex.lila_js_gltrace_enabled() === 1;
+}
+function glTraceHex(v) {
+  return (v >>> 0).toString(16).padStart(8, "0");
+}
+function glTrace() {
+  if (!glTraceOn()) return { enabled: false, count: 0, digest: "811c9dc5", text: "" };
+  const len = ex.lila_js_gltrace_len() >>> 0;
+  const ptr = ex.lila_js_gltrace_ptr() >>> 0;
+  let text = "";
+  if (len > 0 && ptr > 0) text = dec.decode(new Uint8Array(ex.memory.buffer, ptr, len));
+  return {
+    enabled: true,
+    count: ex.lila_js_gltrace_count() >>> 0,
+    digest: glTraceHex(ex.lila_js_gltrace_digest()),
+    text,
+  };
+}
+function glTraceNext() {
+  if (glTraceOn()) ex.lila_js_gltrace_frame_reset();
+}
+
+function readState() {
+  return {
+    frame: currentFrame(),
+    framesRun,
+    width: w,
+    height: h,
+    jsActive,
+    aot: aotInstalled === true,
+    glReal: glReal === true,
+    stateHash: stateHashHex(),
+    glTrace: glTraceOn(),
+    glCalls: glTraceOn() ? (ex.lila_js_gltrace_count() >>> 0) : 0,
+    glDigest: glTraceOn() ? glTraceHex(ex.lila_js_gltrace_digest()) : "811c9dc5",
+  };
+}
+
+// General read-only DOM accessors over the browser-JS runtime (host scratch
+// page allocated after init: ids at scratch, classes at +256/+512, text out at
+// +1024). No game ids or names live here.
+const enc = new TextEncoder(), dec = new TextDecoder();
+function putBytes(off, str) {
+  const b = enc.encode(String(str == null ? "" : str));
+  new Uint8Array(ex.memory.buffer, off, b.length).set(b);
+  return b.length;
+}
+function domText(id) {
+  const n = putBytes(scratch, id);
+  const len = ex.lila_js_dom_text(scratch, n, scratch + 1024, 65536 - 1024);
+  if (len < 0) return null;
+  return dec.decode(new Uint8Array(ex.memory.buffer, scratch + 1024, len));
+}
+function domClassCount(cls, excl) {
+  const n1 = putBytes(scratch, cls);
+  const n2 = putBytes(scratch + 256, excl || "");
+  return ex.lila_js_dom_class_count(scratch, n1, scratch + 256, n2);
+}
+function domTextSelector(sel) {
+  if (typeof ex.lila_js_dom_text_selector !== "function") return null;
+  const n = putBytes(scratch, sel);
+  const len = ex.lila_js_dom_text_selector(scratch, n, scratch + 1024, 65536 - 1024);
+  if (len < 0) return null;
+  return dec.decode(new Uint8Array(ex.memory.buffer, scratch + 1024, len));
+}
+
+// Slice E5 host event API (DOMJS_GLREAL build): pointer events to the DOM
+// listeners the original page registers (canvas pointerdown/pointermove,
+// boostBtn pointerdown, window pointerup/pointercancel) and DOM click events
+// on elements addressed by id (startBtn, pauseBtn, resumeBtn, ...).
+function hostPointer(ev) {
+  if (!ex || typeof ex.lila_js_host_pointer !== "function") fail("wasm has no host event API (use the DOMJS_GLREAL build)");
+  const typ = String((ev && ev.type) || "");
+  const target = String((ev && ev.target) || "");
+  const ptype = String((ev && ev.pointerType) || "mouse");
+  const n1 = putBytes(scratch, typ), n2 = putBytes(scratch + 256, target), n3 = putBytes(scratch + 512, ptype);
+  const rc = ex.lila_js_host_pointer(scratch, n1, scratch + 256, n2,
+    Number((ev && ev.x) || 0), Number((ev && ev.y) || 0), (Number(ev && ev.pointerId) | 0) || 1, scratch + 512, n3);
+  if (rc < 0) fail(`host pointer dispatch failed rc=${rc}`);
+  return rc;
+}
+function hostClick(target) {
+  if (!ex || typeof ex.lila_js_host_click !== "function") fail("wasm has no host event API (use the DOMJS_GLREAL build)");
+  const n = putBytes(scratch, String(target || ""));
+  const rc = ex.lila_js_host_click(scratch, n);
+  if (rc < 0) fail(`host click dispatch failed rc=${rc}`);
+  return rc;
+}
+
+// ---------------------------------------------------------------- live bridge
+// Generic browser bridge for any transpiled cart (?live=1). No game ids,
+// names, text, layout values, colours or sounds live here: the runtime DOM
+// snapshot, its CSS rules, its WebGL calls and its AudioContext graph drive
+// everything the player sees and hears.
+const liveU32 = new Uint32Array(1), liveF32 = new Float32Array(liveU32.buffer);
+function liveU2F(u) { liveU32[0] = u >>> 0; return liveF32[0]; }
+const LIVE_OSC_TYPES = [null, "sine", "square", "sawtooth", "triangle"];
+const LIVE_FILTER_TYPES = [null, "lowpass", "highpass", "bandpass", "lowshelf", "highshelf", "peaking", "notch", "allpass"];
+const LIVE_PARAM_NAMES = ["frequency", "gain", "Q", "detune"];
+function liveNowExports() {
+  const need = ["lila_js_live_viewport", "lila_js_host_click_handle", "lila_js_host_pointer_handle", "lila_js_host_set_value", "lila_js_dom_snapshot_build", "lila_js_dom_snapshot_ptr", "lila_js_audio_enable", "lila_js_audio_log_count", "lila_js_audio_log_ptr", "lila_js_audio_log_clear"];
+  for (const n of need) if (typeof ex[n] !== "function") fail(`wasm is missing live bridge export "${n}" — rebuild web/lila_domjs_glreal.wasm with scripts/build_web_js_wasm.sh --glreal`);
+}
+function liveApplyViewport() {
+  if (!live) return;
+  const dpr = Number(window.devicePixelRatio) || 1;
+  const W = Math.max(1, Math.round(window.innerWidth * dpr));
+  const H = Math.max(1, Math.round(window.innerHeight * dpr));
+  if (cv.width !== W) cv.width = W;
+  if (cv.height !== H) cv.height = H;
+  if (ex && typeof ex.lila_js_live_viewport === "function") ex.lila_js_live_viewport(window.innerWidth, window.innerHeight, dpr);
+  if (realGl) realGl.viewport(0, 0, cv.width, cv.height);
+}
+function liveUnlock() {
+  if (!live) return;
+  if (live.audio.ctx && live.audio.ctx.state === "suspended") { try { live.audio.ctx.resume().catch(() => {}); } catch (_) {} }
+  if (live.audio.unlocked) return;
+  live.audio.unlocked = true;
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (AC) {
+    try {
+      live.audio.ctx = new AC();
+      if (live.audio.ctx.resume) live.audio.ctx.resume().catch(() => {});
+    } catch (e) { live.audio.error = String(e); }
+  }
+  try { ex.lila_js_audio_enable(1); } catch (e) { live.audio.error = String(e); }
+}
+function liveAudioEvent(ac, op, a, b, c, d, e) {
+  const A = live.audio;
+  if (op === 1) return; // context created
+  if (op === 2) {
+    const kind = b;
+    if (kind === 9) { A.nodes.set(a, { node: ac.destination, kind }); return; }
+    if (kind === 5) {
+      const len = Math.max(1, c | 0);
+      const sr = Math.max(1, Math.round(liveU2F(d)));
+      const buf = ac.createBuffer(1, len, sr);
+      A.nodes.set(a, { node: buf, kind });
+      A.buffers.set(a, buf);
+      A.buffersCreated++;
+      return;
+    }
+    let nd = null;
+    if (kind === 1) { nd = ac.createGain(); A.gains++; }
+    else if (kind === 2) { nd = ac.createOscillator(); A.oscillators++; }
+    else if (kind === 3) { nd = ac.createBiquadFilter(); A.filters++; }
+    else if (kind === 4) { nd = ac.createBufferSource(); A.bufsrcs++; }
+    if (nd) A.nodes.set(a, { node: nd, kind });
+    return;
+  }
+  if (op === 3) {
+    const rec = A.nodes.get(b);
+    const prop = LIVE_PARAM_NAMES[c];
+    if (rec && rec.node && prop && rec.node[prop]) A.params.set(a, rec.node[prop]);
+    return;
+  }
+  if (op === 4) {
+    const src = A.nodes.get(a), dst = A.nodes.get(b);
+    if (src && src.node && dst && dst.node && src.node.connect) src.node.connect(dst.node);
+    return;
+  }
+  if (op === 5) {
+    const src = A.nodes.get(a), dst = A.nodes.get(b);
+    if (src && src.node && src.node.disconnect) {
+      if (dst && dst.node) src.node.disconnect(dst.node); else src.node.disconnect();
+    }
+    return;
+  }
+  if (op === 6 || op === 7) {
+    const rec = A.nodes.get(a);
+    if (!rec || !rec.node) return;
+    const when = c ? ac.currentTime + Math.max(0, liveU2F(b)) : ac.currentTime;
+    if (op === 6) { if (rec.node.start) { rec.node.start(when); A.started++; } }
+    else if (rec.node.stop) rec.node.stop(when);
+    return;
+  }
+  if (op === 8) {
+    const p = A.params.get(a);
+    if (p) p.value = liveU2F(b);
+    return;
+  }
+  if (op === 9) {
+    const p = A.params.get(a);
+    if (!p) return;
+    const val = liveU2F(c);
+    const when = ac.currentTime + Math.max(0, liveU2F(d));
+    const tc = Math.max(1e-4, liveU2F(e));
+    const method = b;
+    if (method === 0 && p.setValueAtTime) p.setValueAtTime(val, when);
+    else if (method === 1 && p.linearRampToValueAtTime) p.linearRampToValueAtTime(val, when);
+    else if (method === 2 && p.exponentialRampToValueAtTime) p.exponentialRampToValueAtTime(Math.max(1e-4, val), when);
+    else if (method === 3 && p.setTargetAtTime) p.setTargetAtTime(val, when, tc);
+    return;
+  }
+  if (op === 10) {
+    const rec = A.nodes.get(a);
+    if (!rec || !rec.node) return;
+    if (b === 1) {
+      const t = rec.kind === 2 ? LIVE_OSC_TYPES[c] : rec.kind === 3 ? LIVE_FILTER_TYPES[c] : null;
+      if (t) rec.node.type = t;
+    } else if (b === 2) {
+      rec.node.loop = c !== 0;
+    } else if (b === 3) {
+      const buf = A.buffers.get(c);
+      if (buf && "buffer" in rec.node) rec.node.buffer = buf;
+    }
+    return;
+  }
+  if (op === 11) { if (ac.resume) ac.resume().catch(() => {}); return; }
+  if (op === 12) { if (ac.close) ac.close().catch(() => {}); return; }
+}
+function liveAudioDrain() {
+  if (!live || !ex || typeof ex.lila_js_audio_log_count !== "function") return;
+  const n = ex.lila_js_audio_log_count() >>> 0;
+  if (!n) return;
+  const ptr = ex.lila_js_audio_log_ptr() >>> 0;
+  const ac = live.audio.ctx;
+  if (ptr && ac) {
+    const dv = new DataView(ex.memory.buffer, ptr, n * 32);
+    for (let i = 0; i < n; i++) {
+      const o = i * 32;
+      try {
+        liveAudioEvent(ac, dv.getUint32(o, true), dv.getUint32(o + 4, true), dv.getUint32(o + 8, true), dv.getUint32(o + 12, true), dv.getUint32(o + 16, true), dv.getUint32(o + 20, true));
+      } catch (_) { /* keep audio best-effort; never break the frame */ }
+    }
+    live.audio.events += n;
+  }
+  ex.lila_js_audio_log_clear();
+}
+function liveReadSnapshot() {
+  if (!ex || typeof ex.lila_js_dom_snapshot_build !== "function") return null;
+  const lenRaw = ex.lila_js_dom_snapshot_build();
+  if (lenRaw <= 0) return null;
+  const len = lenRaw >>> 0;
+  const ptr = ex.lila_js_dom_snapshot_ptr() >>> 0;
+  if (!ptr || len < 16) return null;
+  const buf = new Uint8Array(ex.memory.buffer, ptr, len);
+  const dv = new DataView(buf.buffer, buf.byteOffset, len);
+  let off = 0;
+  const u32 = () => { const v = dv.getUint32(off, true); off += 4; return v; };
+  const str = () => { const n = dv.getUint32(off, true); off += 4; let s = ""; if (n) { s = dec.decode(buf.subarray(off, off + n)); off += n; } return s; };
+  const magic = u32(), ver = u32(), cssN = u32(), nodeN = u32();
+  if (magic !== 0x4C533131 || ver !== 1) return null;
+  const css = [];
+  for (let i = 0; i < cssN; i++) css.push([str(), str()]);
+  const nodes = [];
+  for (let i = 0; i < nodeN; i++) {
+    const h = u32(), parent = u32();
+    nodes.push({ h, parent, tag: str(), id: str(), cls: str(), text: str(), value: str(), type: str(), title: str(), placeholder: str(), style: str() });
+  }
+  return { css, nodes };
+}
+function liveMirror(snap) {
+  if (!live || !snap) return;
+  const cssText = snap.css.map(([sel, decl]) => String(sel).trim().startsWith("@import") ? sel + ";" : sel + "{" + decl + "}").join("\n");
+  if (cssText !== live.cssText) {
+    live.cssEl.textContent = cssText;
+    live.cssText = cssText;
+    live.cssRuleCount = snap.css.length;
+  }
+  const nodes = snap.nodes;
+  let bodyH = 0;
+  const sigParts = [];
+  for (const n of nodes) {
+    if (n.tag === "body" && n.parent === 0) bodyH = n.h;
+    sigParts.push(n.h + ":" + n.parent + ":" + n.tag);
+  }
+  const sig = sigParts.join(",");
+  if (sig !== live.sig) {
+    for (const ch of Array.from(live.root.childNodes)) if (ch !== cv) live.root.removeChild(ch);
+    live.nodes.clear();
+    live.sig = sig;
+    live.canvasUsed = false;
+    const bodyNode0 = nodes.find((n) => n.tag === "body" && n.parent === 0);
+    const bh = bodyNode0 ? bodyNode0.h : 0;
+    for (const n of nodes) {
+      if (n.tag === "body" && n.parent === 0) { live.bodyRec = { h: n.h }; continue; }
+      let el;
+      let multiline = false;
+      if (n.tag === "canvas" && !live.canvasUsed) {
+        el = cv;
+        live.canvasUsed = true;
+        live.canvasHandle = n.h;
+      } else if (n.tag === "#text") {
+        if (String(n.text).indexOf("\n") >= 0) {
+          el = document.createElement("span");
+          el.style.whiteSpace = "pre-line";
+          multiline = true;
+        } else {
+          el = document.createTextNode("");
+        }
+      } else {
+        const tag = /^[a-zA-Z][a-zA-Z0-9-]*$/.test(n.tag) ? n.tag.toLowerCase() : "div";
+        el = document.createElement(tag);
+      }
+      const rec = { el, tag: n.tag, parent: n.parent, textNode: n.tag === "#text" && !multiline, multiline, last: {} };
+      live.nodes.set(n.h, rec);
+      if (el !== cv) el.__lilaH = n.h;
+      let parentEl = live.root;
+      if (n.parent !== bh && n.parent !== 0) {
+        const pr = live.nodes.get(n.parent);
+        if (pr) parentEl = pr.el;
+      }
+      if (parentEl && el.parentNode !== parentEl) parentEl.appendChild(el);
+    }
+  }
+  const bodyNode = nodes.find((n) => n.tag === "body" && n.parent === 0);
+  if (bodyNode) {
+    if (live.root.className !== bodyNode.cls) live.root.className = bodyNode.cls;
+    live.root.style.cssText = bodyNode.style + "position:fixed;inset:0;overflow:hidden;font-size:16px;line-height:normal;letter-spacing:normal;";
+  }
+  const hasChild = new Set();
+  for (const n of nodes) if (n.parent !== 0 && n.tag !== "body") hasChild.add(n.parent);
+  for (const n of nodes) {
+    if (n.tag === "body" && n.parent === 0) continue;
+    const rec = live.nodes.get(n.h);
+    if (!rec) continue;
+    const el = rec.el;
+    const last = rec.last;
+    if (rec.textNode) { if (el.nodeValue !== n.text) el.nodeValue = n.text; continue; }
+    if (rec.multiline) { if (el.textContent !== n.text) el.textContent = n.text; continue; }
+    if (el.id !== n.id) { if (n.id) el.id = n.id; else if (el.hasAttribute("id")) el.removeAttribute("id"); }
+    if (el.className !== n.cls) el.className = n.cls;
+    if (last.style !== n.style) { el.style.cssText = n.style; last.style = n.style; }
+    if (n.tag === "input" || n.tag === "textarea") {
+      if (n.tag === "input" && n.type && el.type !== n.type) el.type = n.type;
+      if (n.placeholder && el.placeholder !== n.placeholder) el.placeholder = n.placeholder;
+      if (el.value !== n.value) el.value = n.value;
+    } else if (n.type && n.type !== "undefined" && /^(BUTTON|SELECT)$/.test(el.tagName) && el.getAttribute("type") !== n.type) {
+      el.setAttribute("type", n.type);
+    }
+    const title = n.title === "undefined" ? "" : n.title;
+    if (title) { if (el.title !== title) el.title = title; }
+    else if (last.title) el.removeAttribute("title");
+    last.title = title;
+    const child = hasChild.has(n.h);
+    if (last.text !== n.text || last.child !== child) {
+      if (!child && el.textContent !== n.text) el.textContent = n.text;
+      last.text = n.text;
+      last.child = child;
+    }
+  }
+  live.nodeCount = nodes.length;
+}
+function liveHandleOf(t) {
+  let n = t;
+  while (n) {
+    if (n.__lilaH !== undefined) return n.__lilaH;
+    if (n === live.root) break;
+    n = n.parentNode;
+  }
+  return live.canvasHandle || 0;
+}
+function livePointer(ev) {
+  if (!live || !ex) return;
+  const h = liveHandleOf(ev.target) || live.canvasHandle;
+  if (!h) return;
+  const typ = String(ev.type || "");
+  const n1 = putBytes(scratch, typ), n3 = putBytes(scratch + 512, String(ev.pointerType || "mouse"));
+  const pid = (Number(ev.pointerId) | 0) || 1;
+  try {
+    const rc = ex.lila_js_host_pointer_handle(scratch, n1, h >>> 0, Number(ev.clientX) || 0, Number(ev.clientY) || 0, pid, scratch + 512, n3);
+    if (rc > 0) live.counts.pointer++;
+  } catch (_) {}
+}
+function liveClick(ev) {
+  if (!live || !ex) return;
+  const h = liveHandleOf(ev.target) || live.canvasHandle;
+  if (!h) return;
+  try {
+    const rc = ex.lila_js_host_click_handle(h >>> 0);
+    if (rc > 0) live.counts.click++;
+  } catch (_) {}
+}
+function livePublish() {
+  const ac = live.audio.ctx, a = live.audio;
+  const cartHash = cartBytesCache ? "0x" + fnv1a64Bytes(cartBytesCache).toString(16).toUpperCase().padStart(16, "0") : null;
+  window.__LIVE__ = {
+    ready: true, live: true, cartUrl, wasmUrl,
+    cartBytes: cartBytesCache ? cartBytesCache.length : 0, cartHash, aot: aotInstalled === true,
+    frames: live.frame, framesRun, rafLog: live.rafLog, lastT: live.lastT, lastDt: live.lastDt,
+    viewport: { iw: window.innerWidth, ih: window.innerHeight, dpr: Number(window.devicePixelRatio) || 1, cw: cv.width, ch: cv.height },
+    gl: { real: !!realGl, version: realGl ? realGl.getParameter(realGl.VERSION) : null, renderer: realGl ? realGl.getParameter(realGl.RENDERER) : null, calls: live.glCalls, pixels: live.glPixels },
+    audio: { exists: !!ac, ctor: ac ? ac.constructor.name : null, state: ac ? ac.state : null, sampleRate: ac ? ac.sampleRate : 0, oscillators: a.oscillators, filters: a.filters, gains: a.gains, bufferSources: a.bufsrcs, buffers: a.buffersCreated, started: a.started, events: a.events, unlocked: a.unlocked, error: a.error || null },
+    dom: { nodes: live.nodeCount, cssRules: live.cssRuleCount, snapshotLen: live.snapshotLen, canvasHandle: live.canvasHandle },
+    input: { pointer: live.counts.pointer, click: live.counts.click, key: live.counts.key, input: live.counts.input },
+    hash: stateHashHex(), frame: currentFrame(), jsActive,
+    domText: (id) => domText(id),
+    domTextSelector: (sel) => domTextSelector(sel),
+    domClassCount: (cls, excl) => domClassCount(cls, excl),
+  };
+}
+function liveLoop(t) {
+  if (!live || !ex) return;
+  requestAnimationFrame(liveLoop);
+  if (typeof ex.lila_js_clock_set_next === "function") ex.lila_js_clock_set_next(t);
+  const dt = live.lastT === null ? 0 : (t - live.lastT);
+  live.lastT = t;
+  live.lastDt = dt;
+  live.rafLog.push({ t, dt });
+  if (live.rafLog.length > 120) live.rafLog.shift();
+  ex.lila_input_set(takeMask());
+  ex.lila_frame();
+  framesRun++;
+  live.frame++;
+  liveAudioDrain();
+  if (realGl) {
+    // Read back a small patch of the real GL drawing buffer (the context is
+    // created with preserveDrawingBuffer) so a host/gate can prove the scene
+    // rasterised without knowing anything about the cart's pixels.
+    try {
+      const sp = new Uint8Array(4 * 16 * 16);
+      const seen = new Set();
+      let center = null;
+      const patches = [[0.25, 0.25], [0.75, 0.25], [0.25, 0.75], [0.75, 0.75], [0.5, 0.5]];
+      for (const [fx, fy] of patches) {
+        const sx = Math.max(0, Math.min(cv.width - 16, Math.floor(cv.width * fx) - 8));
+        const sy = Math.max(0, Math.min(cv.height - 16, Math.floor(cv.height * fy) - 8));
+        realGl.readPixels(sx, sy, 16, 16, realGl.RGBA, realGl.UNSIGNED_BYTE, sp);
+        for (let i = 0; i < sp.length; i += 4) seen.add((sp[i] << 16) | (sp[i + 1] << 8) | sp[i + 2]);
+        if (fx === 0.5) center = [sp[4 * (8 * 16 + 8)], sp[4 * (8 * 16 + 8) + 1], sp[4 * (8 * 16 + 8) + 2], sp[4 * (8 * 16 + 8) + 3]];
+      }
+      live.glPixels = { distinct: seen.size, center };
+    } catch (_) { live.glPixels = null; }
+  }
+  const snap = liveReadSnapshot();
+  live.snapshotLen = snap ? snap.nodes.length : 0;
+  if (snap) liveMirror(snap);
+  updateHud();
+  livePublish();
+}
+function liveBoot() {
+  document.documentElement.classList.add("live");
+  live.root = document.createElement("div");
+  live.root.id = "lila-live-root";
+  live.root.setAttribute("data-lila-root", "");
+  document.body.appendChild(live.root);
+  live.cssEl = document.createElement("style");
+  live.cssEl.id = "lila-live-css";
+  document.head.appendChild(live.cssEl);
+  liveApplyViewport();
+  window.addEventListener("resize", () => { if (live) liveApplyViewport(); });
+  window.addEventListener("pointerdown", (e) => { if (!live) return; liveUnlock(); livePointer(e); }, true);
+  window.addEventListener("pointermove", (e) => { if (live) livePointer(e); }, true);
+  window.addEventListener("pointerup", (e) => { if (live) livePointer(e); }, true);
+  window.addEventListener("pointercancel", (e) => { if (live) livePointer(e); }, true);
+  window.addEventListener("click", (e) => { if (live) { liveUnlock(); liveClick(e); } }, true);
+  window.addEventListener("keydown", (e) => { if (live) { liveUnlock(); live.counts.key++; } }, true);
+  window.addEventListener("input", (e) => {
+    if (!live || !ex) return;
+    const t = e.target;
+    if (t && t.__lilaH !== undefined) {
+      const src = String(t.value == null ? "" : t.value);
+      const n = putBytes(scratch, src);
+      try { if (ex.lila_js_host_set_value(t.__lilaH >>> 0, scratch, n) > 0) live.counts.input++; } catch (_) {}
+    }
+  }, true);
+  const snap0 = liveReadSnapshot();
+  if (snap0) liveMirror(snap0);
+  updateHud();
+  livePublish();
+  requestAnimationFrame(liveLoop);
+}
+function updateHud() {
+  const s = readState();
+  if (hudEls.frame) hudEls.frame.textContent = String(s.frame);
+  if (hudEls.hash) hudEls.hash.textContent = s.stateHash;
+  if (hudEls.js) hudEls.js.textContent = s.jsActive ? "browser-JS" : "off";
+  window.__JS_HOST__ = Object.assign({ ready: true, domText, domClassCount, glTrace, glTraceNext }, s);
+  return s;
+}
+
+function drawFrame() {
+  draw();
+  updateHud();
+}
+
+async function initEngine() {
+  if (!wasmBytesCache) wasmBytesCache = await fetchBytes(wasmUrl);
+  if (!cartBytesCache) cartBytesCache = await fetchBytes(cartUrl);
+  if (glReal && !realGl) {
+    const attrs = { alpha: true, antialias: true, preserveDrawingBuffer: true, powerPreference: "high-performance" };
+    // WebGL1 first: the original page asked for 'webgl' and its shaders are
+    // GLSL ES 1.00 (no #version), which a WebGL2 context rejects.
+    realGl = cv.getContext("webgl", attrs) || cv.getContext("webgl2", attrs);
+    if (!realGl) fail("no real WebGL context (webgl2/webgl) available");
+  }
+  const imports = glReal ? { env: { lila_gl_bridge: (op, a, b, c, d, e, f6) => glBridge.call(op, a, b, c, d, e, f6) } } : {};
+  const mod = await WebAssembly.instantiate(wasmBytesCache, imports);
+  ex = mod.instance.exports;
+  if (glReal) {
+    if (typeof ex.lila_js_glreal_set !== "function") fail("wasm is not the DOMJS_GLREAL build (use lila_domjs_glreal.wasm)");
+    if (!glBridge) glBridge = makeGlBridge(realGl);
+    glBridge.reset();
+    ex.lila_js_glreal_set(1);
+    if (liveMode) {
+      liveNowExports();
+      liveApplyViewport();
+      glBridge.reset();
+      if (!glBridge.__liveWrapped) {
+        const baseCall = glBridge.call;
+        glBridge.call = (op, a, b, c, d, e, f6) => {
+          if (op === 31) { realGl.viewport(a | 0, b | 0, cv.width, cv.height); return 0; }
+          if (op === 32 || op === 33) live.glCalls++;
+          return baseCall(op, a, b, c, d, e, f6);
+        };
+        glBridge.__liveWrapped = true;
+      }
+    }
+  }
+  if (clockOriginMs !== null) {
+    if (typeof ex.lila_js_clock_set_origin !== "function") fail("wasm has no clock API (use the DOMJS_GLREAL build, web/lila_domjs_glreal.wasm)");
+    const rcClock = ex.lila_js_clock_set_origin(clockOriginMs);
+    if (rcClock !== 0) fail(`clock origin ${clockOriginMs} ms is not exactly representable in f32 (rc=${rcClock})`);
+  }
+  if (liveMode) {
+    const liveOrigin = Math.fround(performance.now());
+    const rcLiveClock = ex.lila_js_clock_set_origin(liveOrigin);
+    if (rcLiveClock !== 0) fail(`live clock origin ${liveOrigin} ms is not f32-exact (rc=${rcLiveClock})`);
+  }
+  for (const need of [
+    "memory", "lila_init", "lila_frame", "lila_input_set",
+    "lila_blob_ptr", "lila_mem_ptr", "lila_state_hash",
+    "lila_js_frame_ptr", "lila_js_frame_w", "lila_js_frame_h", "lila_js_active",
+    "lila_js_dom_text", "lila_js_dom_class_count",
+  ]) {
+    if (!(need in ex)) fail(`wasm is missing export "${need}" — build web/lila_domjs.wasm with scripts/build_web_js_wasm.sh`);
+  }
+  // Slice E7: if the wasm carries the AOT cart hook, arm it before lila_init
+  // so init functions and every frame run as native WebAssembly functions.
+  // The interpreter fallback stays inside the same module for non-AOT ops.
+  aotInstalled = false;
+  if (typeof ex.lila_cart_aot_install === "function") {
+    let aotCompatible = true;
+    if (typeof ex.lila_cart_aot_cart_len === "function" &&
+        typeof ex.lila_cart_aot_cart_hash_lo === "function" &&
+        typeof ex.lila_cart_aot_cart_hash_hi === "function") {
+      if (cartAotHash === null) cartAotHash = fnv1a64Bytes(cartBytesCache);
+      aotCompatible = cartBytesCache.length === (ex.lila_cart_aot_cart_len() >>> 0) &&
+        Number(cartAotHash & 0xffffffffn) === (ex.lila_cart_aot_cart_hash_lo() >>> 0) &&
+        Number(cartAotHash >> 32n) === (ex.lila_cart_aot_cart_hash_hi() >>> 0);
+    }
+    if (aotCompatible) {
+      const rcAot = ex.lila_cart_aot_install();
+      if (rcAot !== 1) fail(`cart AOT install failed: rc=${rcAot}`);
+      aotInstalled = true;
+    }
+  }
+  const cartBytes = cartBytesCache;
+  if (window.__TRACE_INIT__ === true && typeof ex.lila_js_trace_enable === "function") ex.lila_js_trace_enable(1);
+  const blobPtr = ex.lila_blob_ptr();
+  new Uint8Array(ex.memory.buffer, blobPtr, cartBytes.length).set(cartBytes);
+  const rc = ex.lila_init(blobPtr, cartBytes.length);
+  if (rc !== 0) fail(`lila_init failed: rc=${rc} (${ERR_NAMES[rc] || "error"})`);
+  jsActive = ex.lila_js_active() === 1 ? 1 : 0;
+  if (!jsActive) fail("cart does not use the browser-JS runtime");
+  w = ex.lila_js_frame_w();
+  h = ex.lila_js_frame_h();
+  if (!(w > 0 && h > 0)) fail(`bad JS frame size ${w}x${h}`);
+  if (!liveMode) {
+    if (cv.width !== w) cv.width = w; // no resize in real mode: keeps the GL context
+    if (cv.height !== h) cv.height = h;
+  }
+  if (!glReal) rgba = new Uint8ClampedArray(w * h * 4);
+  scratch = ex.memory.grow(1) * 65536;
+  framesRun = 0;
+  held = 0; tap = 0;
+}
+
+async function boot() {
+  window.__JS_HOST__ = { ready: false };
+  await initEngine();
+  statusEl.textContent = `wasm ABI ${ex.lila_version()} · ${w}x${h} · ${jsActive ? "browser-JS runtime" : "?"} · ${glReal ? "real WebGL" : "software raster"}`;
+
+  if (liveMode) { liveBoot(); return; }
+
+  if (compareMode) {
+    window.__JS_COMPARE__ = {
+      ready: true,
+      reset: async () => { await initEngine(); drawFrame(); return readState(); },
+      // step(mask, nowMs): optional exact f64 frame timestamp (ms) for this
+      // tick, fed to the cart before lila_frame. Without nowMs the runtime
+      // keeps its fixed 60 Hz clock (from the configured origin, default 0).
+      step: (mask, nowMs) => {
+        const timing = window.__JS_TIMING__ === true;
+        const t0 = timing ? performance.now() : 0;
+        if (nowMs !== undefined && nowMs !== null) {
+          if (typeof ex.lila_js_clock_set_next !== "function") fail("wasm has no clock API (use the DOMJS_GLREAL build)");
+          if (!Number.isFinite(Number(nowMs))) fail(`bad frame timestamp ${nowMs}`);
+          ex.lila_js_clock_set_next(Number(nowMs));
+        }
+        const t1 = timing ? performance.now() : 0;
+        ex.lila_input_set((mask || 0) >>> 0);
+        const t2 = timing ? performance.now() : 0;
+        let gl = { ms: 0, calls: 0 };
+        if (timing && glBridge && glBridge.timingReset) glBridge.timingReset();
+        ex.lila_frame();
+        if (timing && glBridge && glBridge.timing) gl = glBridge.timing();
+        const t3 = timing ? performance.now() : 0;
+        framesRun++;
+        drawFrame();
+        const t4 = timing ? performance.now() : 0;
+        const state = readState();
+        if (timing) {
+          const t5 = performance.now();
+          window.__JS_STEP_TIMING__ = {
+            totalMs: t5 - t0, clockMs: t1 - t0, inputMs: t2 - t1,
+            frameMs: t3 - t2, glMs: gl.ms, glCalls: gl.calls, nonGlMs: (t3 - t2) - gl.ms,
+            hudDrawMs: t4 - t3, readMs: t5 - t4,
+          };
+        }
+        return state;
+      },
+      read: () => readState(),
+      domText: (id) => domText(id),
+      domTextSelector: (sel) => domTextSelector(sel),
+      domClassCount: (cls, excl) => domClassCount(cls, excl),
+      jsError: () => (typeof ex.lila_js_error_code === "function" ? (ex.lila_js_error_code() >>> 0) : -1),
+      jsDebug: (k) => (typeof ex.lila_js_debug === "function" ? (ex.lila_js_debug(k | 0) >>> 0) : -1),
+      vmDebug: (k) => (typeof ex.lila_vm_dbg === "function" ? (ex.lila_vm_dbg(k | 0) | 0) : -999),
+      glTrace: () => glTrace(),
+      glTraceNext: () => glTraceNext(),
+      // Slice E5 input APIs: pointer(type,target,x,y,pointerId,pointerType)
+      // and click(elementId); returns 1 when dispatched, 0 when no listener
+      // target exists.
+      pointer: (ev) => hostPointer(ev),
+      click: (target) => hostClick(target),
+      globalJson: (name) => {
+        if (!ex || typeof ex.lila_js_global_json !== "function") return null;
+        const sv = String(name == null ? "" : name);
+        const len = putBytes(scratch, sv);
+        const rc = ex.lila_js_global_json(scratch, len);
+        if (rc < 0) return null;
+        const ptr = ex.lila_js_global_json_ptr() >>> 0;
+        const n = ex.lila_js_global_json_len() >>> 0;
+        if (!ptr || n === 0) return null;
+        return JSON.parse(dec.decode(new Uint8Array(ex.memory.buffer, ptr, n)));
+      },
+      getValue: (id) => {
+        const snap = liveReadSnapshot();
+        if (!snap) return null;
+        const n = snap.nodes.find((x) => x.id === String(id));
+        return n ? n.value : null;
+      },
+      setValue: (id, val) => {
+        if (!ex || typeof ex.lila_js_host_set_value !== "function") return -2;
+        const snap = liveReadSnapshot();
+        if (!snap) return -1;
+        const n = snap.nodes.find((x) => x.id === String(id));
+        if (!n) return -1;
+        const sv = String(val == null ? "" : val);
+        const len = putBytes(scratch, sv);
+        const rc = ex.lila_js_host_set_value(n.h >>> 0, scratch, len);
+        if (rc < 0) return rc;
+        return 1;
+      },
+      clock: () => ({ originMs: clockOriginMs, api: typeof ex.lila_js_clock_set_origin === "function", nextApi: typeof ex.lila_js_clock_set_next === "function" }),
+      // Slice E9c: real interpreter coverage + input-read trace exports
+      // (present in the glreal build; default/pinned wasm returns unsupported).
+      coverEnable: (on) => { if (typeof ex.lila_js_cover_enable === "function") { ex.lila_js_cover_enable(on ? 1 : 0); return true; } return false; },
+      coverReset: () => { if (typeof ex.lila_js_cover_reset === "function") { ex.lila_js_cover_reset(); return true; } return false; },
+      coverRead: () => {
+        if (typeof ex.lila_js_cover_filled !== "function") return { supported: false };
+        const ptr = ex.lila_js_cover_map_ptr() >>> 0;
+        const size = ex.lila_js_cover_map_size() >>> 0;
+        const map = new Uint8Array(ex.memory.buffer, ptr, size);
+        const slots = [];
+        for (let i = 0; i < size; i++) if (map[i] !== 0) slots.push(i);
+        return { supported: true, filled: ex.lila_js_cover_filled(), events: ex.lila_js_cover_events(), distinctSites: ex.lila_js_cover_distinct(), slots };
+      },
+      traceEnable: (on) => { if (typeof ex.lila_js_trace_enable === "function") { ex.lila_js_trace_enable(on ? 1 : 0); return true; } return false; },
+      traceReset: () => { if (typeof ex.lila_js_trace_reset === "function") { ex.lila_js_trace_reset(); return true; } return false; },
+      traceRead: () => {
+        if (typeof ex.lila_js_trace_ptr !== "function") return "";
+        const ptr = ex.lila_js_trace_ptr() >>> 0;
+        const len = ex.lila_js_trace_len() >>> 0;
+        return new TextDecoder().decode(new Uint8Array(ex.memory.buffer, ptr, len));
+      },
+    };
+    updateHud();
+    return;
+  }
+
+  if (targetFrames !== null && Number.isFinite(targetFrames)) {
+    for (let f = 0; f < targetFrames; f++) {
+      stepFrame(held | tap);
+      tap = 0;
+      framesRun = f + 1;
+    }
+    drawFrame();
+    statusEl.textContent += ` · ${targetFrames} frames`;
+    return;
+  }
+
+  stepFrame(takeMask());
+  framesRun = 1;
+  drawFrame();
+  requestAnimationFrame(loop);
+}
+
+let lastT = 0, acc = 0;
+const TICK = 1 / 60;
+function loop(t) {
+  requestAnimationFrame(loop);
+  if (lastT === 0) lastT = t;
+  acc += Math.min((t - lastT) / 1000, 5 * TICK);
+  lastT = t;
+  let steps = 0;
+  while (acc >= TICK && steps < 5) {
+    stepFrame(takeMask());
+    framesRun++;
+    acc -= TICK;
+    steps++;
+  }
+  if (steps === 5) acc = 0;
+  if (steps > 0) drawFrame();
+}
+
+boot().catch((e) => { if (!banner || banner.style.display !== "block") fail(String(e)); });
+})();
+</script>
+</body>
+</html>

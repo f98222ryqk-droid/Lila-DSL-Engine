@@ -92,6 +92,35 @@ fn setErr(code: u32, msg: u32) void {
     if (rd(H_ERR) == 0) { wr(H_ERR, code); wr(H_ERRMSG, msg); }
 }
 pub fn errorCode() u32 { return rd(H_ERR); }
+pub fn debugInfo(k: u32) u32 {
+    ensureInit();
+    return switch (k) {
+        0 => rd(H_TICK),
+        1 => arrLen(rd(H_RAFN)),
+        2 => arrLen(rd(H_EVENTS)),
+        3 => rd(H_CUR_CB),
+        4 => rd(H_GLOBALS),
+        5 => rd(H_RAFC),
+        6 => rd(H_ARGC),
+        7 => arrLen(rd(H_TIMERS)),
+        8 => @truncate(dbg_calls),
+        9 => dbg_last_op,
+        10 => rd(H_MAGIC),
+        11 => dbg_hist[41],
+        12 => dbg_hist[97],
+        13 => dbg_hist[106],
+        14 => dbg_hist[108],
+        15 => dbg_hist[97] + dbg_hist[108],
+        16 => dbg_hist[203],
+        17 => dbg_hist[260],
+        18 => dbg_hist[9],
+        19 => dbg_hist[101],
+        20 => dbg_hist[126],
+        32...63 => dbg_ring[(dbg_ring_n -% (64 - @as(u32, @intCast(k)))) & 31],
+        64...511 => dbg_hist[@as(u32, @intCast(k))],
+        else => 0,
+    };
+}
 
 fn allocCells(n: u32) u32 {
     const b = rd(H_BUMP);
@@ -1562,7 +1591,8 @@ fn biMath(id: B, argc: u32) u32 {
             var x = rd(H_RNG);
             x ^= x << 13; x ^= x >> 17; x ^= x << 5;
             k_rand_sync(x);
-            return fb(@as(f32, @floatFromInt(x & 0xFFFFFF)) / 16777216.0);
+            const rr = fb(@as(f32, @floatFromInt(x & 0xFFFFFF)) / 16777216.0);
+            return rr;
         },
         .math_min => {
             var m = std.math.inf(f32);
@@ -1828,7 +1858,7 @@ fn queryInside(h: u32, sel: u32, first: bool) u32 {
     return V_NULL;
 }
 fn biClassList(iface: u32, id: B, argc: u32) u32 {
-    const el = field(iface, 2);
+    const el = if (kindOf(iface) == K_DOM) iface else field(iface, 2);
     var b0: [128]u8 = undefined;
     const s0 = valToStrTmp(argAt(argc, 0), &b0);
     switch (id) {
@@ -2917,6 +2947,7 @@ fn keyNameForBit(bit: u5) []const u8 {
     };
 }
 var raf_now_acc: f64 = 0;
+var last_emit_now: f64 = -1;
 fn frameBegin() void {
     const tick = rd(H_TICK) + 1;
     wr(H_TICK, tick);
@@ -2931,6 +2962,11 @@ fn frameBegin() void {
         raf_now_acc += 1000.0 / 60.0;
         now64 = raf_now_acc;
     }
+    if (last_emit_now >= 0 and now64 <= last_emit_now + 1e-6) {
+        now64 = last_emit_now + 1000.0 / 60.0;
+        raf_now_acc = now64;
+    }
+    last_emit_now = now64;
     const hi: f32 = @floatCast(now64);
     const r1: f64 = now64 - @as(f64, hi);
     const mid: f32 = @floatCast(r1);
@@ -2994,6 +3030,7 @@ fn pumpReady() bool {
         const thisv = getPropC(item, "this");
         const args = getPropC(item, "args");
         wr(H_CUR_CB, cb); wr(H_CUR_THIS, thisv);
+        if (trace_on) traceParts("PUMPCB", traceTarget(cb), traceTarget(thisv), "", "");
         const argc = arrLen(args);
         wr(H_CUR_ARGC, fb(@floatFromInt(argc)));
         wr(H_ARGC, 0);
@@ -3521,7 +3558,7 @@ fn snapStyle(h: u32) void {
     snapBytes(buf[0..n]);
 }
 var snap_synth: u32 = 0;
-fn snapOwnTextChild(text_h: u32, parent_h: u32) void {
+fn snapSynthTextChild(text_h: u32, parent_h: u32) void {
     if (snap_nodes >= 4096) return;
     snap_nodes += 1;
     snap_synth += 1;
@@ -3537,6 +3574,7 @@ fn snapOwnTextChild(text_h: u32, parent_h: u32) void {
     snapBytes("");
     snapBytes("");
 }
+fn snapOwnTextChild(text_h: u32, parent_h: u32) void { snapSynthTextChild(text_h, parent_h); }
 fn snapNode(h: u32, parent_h: u32, depth: u32) void {
     if (kindOf(h) != K_DOM or depth > 32 or snap_nodes >= 4096) return;
     snap_nodes += 1;
@@ -3565,11 +3603,31 @@ fn snapNode(h: u32, parent_h: u32, depth: u32) void {
     // The runtime keeps it in the element's own text field, so emit it as a
     // synthetic #text child ahead of the element children for the DOM mirror.
     var tb: [32]u8 = undefined;
-    if (has_child and kindOf(own_text) == K_STR and strLen(own_text) > 0 and !std.mem.eql(u8, toBuf(field(h, 1), &tb), "#text")) snapOwnTextChild(own_text, h);
+    const ws_h = getPropC(h, "_ws");
+    const has_ws = kindOf(ws_h) == K_STR and strLen(ws_h) > 0;
+    const own_emitted = has_child and kindOf(own_text) == K_STR and strLen(own_text) > 0 and !std.mem.eql(u8, toBuf(field(h, 1), &tb), "#text");
+    if (own_emitted) snapOwnTextChild(own_text, h);
+    if (own_emitted and has_ws and has_child) {
+        var has_el = false;
+        var j0: u32 = 0;
+        while (j0 < n) : (j0 += 1) { if (kindOf(arrGet(ch, j0)) == K_DOM) { has_el = true; break; } }
+        if (has_el) {
+            const nl = getPropC(h, "_ws_nl");
+            var ob: [1024]u8 = undefined;
+            const os = toBuf(own_text, &ob);
+            const sep = if (std.mem.indexOfScalar(u8, os, '\n') != null and kindOf(nl) == K_STR and strLen(nl) > 0) nl else ws_h;
+            snapSynthTextChild(sep, h);
+        }
+    }
     i = 0;
+    var seen_child = false;
     while (i < n) : (i += 1) {
         const c0 = arrGet(ch, i);
-        if (kindOf(c0) == K_DOM) snapNode(c0, h, depth + 1);
+        if (kindOf(c0) == K_DOM) {
+            if (has_ws and seen_child) snapSynthTextChild(ws_h, h);
+            seen_child = true;
+            snapNode(c0, h, depth + 1);
+        }
     }
 }
 pub fn domSnapshotBuild() i32 {
@@ -5930,6 +5988,89 @@ fn debugFindDfs(h: u32, sel: []const u8, want: usize, seen: *usize) u32 {
     }
     return V_NULL;
 }
+var dbg_json_buf: [262144]u8 = undefined;
+var dbg_json_len: usize = 0;
+fn jPut(s: []const u8) void {
+    if (dbg_json_len + s.len > dbg_json_buf.len) return;
+    @memcpy(dbg_json_buf[dbg_json_len..dbg_json_len + s.len], s);
+    dbg_json_len += s.len;
+}
+fn jStr(h: u32) void {
+    jPut("\"");
+    var i: u32 = 0;
+    const n = strLen(h);
+    while (i < n and i < 200) : (i += 1) {
+        const ch = strByte(h, i);
+        if (ch == '"' or ch == '\\') { jPut("\\"); const b = [_]u8{ch}; jPut(&b); }
+        else if (ch == '\n') jPut("\\n")
+        else if (ch == '\r') jPut("\\r")
+        else if (ch == '\t') jPut("\\t")
+        else if (ch < 32) jPut("?")
+        else { const b = [_]u8{ch}; jPut(&b); }
+    }
+    jPut("\"");
+}
+fn jVal(v: u32, depth: u32) void {
+    if (depth > 4) { jPut("null"); return; }
+    if (v == V_UNDEF or v == V_NULL) { jPut("null"); return; }
+    if (v == V_TRUE) { jPut("true"); return; }
+    if (v == V_FALSE) { jPut("false"); return; }
+    if (isBuiltin(v)) { jPut("null"); return; }
+    if (kindOf(v) == K_STR) { jStr(v); return; }
+    if (kindOf(v) == K_ARR) {
+        jPut("[");
+        const n = @min(arrLen(v), 400);
+        var i: u32 = 0;
+        while (i < n) : (i += 1) {
+            if (i != 0) jPut(",");
+            jVal(arrGet(v, i), depth + 1);
+        }
+        jPut("]");
+        return;
+    }
+    if (kindOf(v) == K_OBJ) {
+        jPut("{");
+        var p = propHead(v);
+        var guard: u32 = 0;
+        var first = true;
+        while (p != 0 and guard < 512) : (guard += 1) {
+            const k = rd(p + 1);
+            const val = rd(p + 2);
+            if (kindOf(k) == K_STR) {
+                if (!first) jPut(",");
+                first = false;
+                jStr(k); jPut(":");
+                jVal(val, depth + 1);
+            }
+            p = rd(p);
+        }
+        jPut("}");
+        return;
+    }
+    if (kindOf(v) == K_INT) {
+        var tmp: [32]u8 = undefined;
+        const t = std.fmt.bufPrint(&tmp, "{d}", .{int64Of(v)}) catch return;
+        jPut(t);
+        return;
+    }
+    const f = numOf(v);
+    if (f != f or f == std.math.inf(f32) or f == -std.math.inf(f32)) { jPut("null"); return; }
+    var tmp: [48]u8 = undefined;
+    const t = std.fmt.bufPrint(&tmp, "{d}", .{@as(f64, f)}) catch return;
+    jPut(t);
+}
+pub fn debugGlobalJson(name: []const u8) i32 {
+    ensureInit();
+    dbg_json_len = 0;
+    const g = rd(H_GLOBALS);
+    const v = getPropC(g, name);
+    if (v == V_UNDEF) { jPut("null"); return @intCast(dbg_json_len); }
+    jVal(v, 0);
+    return @intCast(dbg_json_len);
+}
+pub fn debugGlobalJsonPtr() [*]const u8 { return dbg_json_buf[0..dbg_json_len].ptr; }
+pub fn debugGlobalJsonLen() usize { return dbg_json_len; }
+
 pub fn debugClick(selector: []const u8) bool {
     const h = debugFind(selector);
     if (h == V_NULL or kindOf(h) != K_DOM) return false;
@@ -6077,15 +6218,205 @@ fn domDebug() u32 { return rd(H_DOMN); }
 // fixed signature table in compiler/src/host_surface.rs. Existing selectors
 // 0..63 stay untouched; this window only adds typed host intrinsics emitted by
 // the JS lowering (f32 numbers, deterministic handles, no f64).
+const LIT_CAP: usize = 16384;
+var lit_ids: [LIT_CAP]u32 = [_]u32{0} ** LIT_CAP;
+var lit_off: [LIT_CAP]u32 = [_]u32{0} ** LIT_CAP;
+var lit_len: [LIT_CAP]u32 = [_]u32{0} ** LIT_CAP;
+var lit_handles: [LIT_CAP]u32 = [_]u32{0} ** LIT_CAP;
+var lit_buf: [262144]u8 = undefined;
+var lit_buf_n: u32 = 0;
+pub var new_path_active: bool = false;
+
+fn litFind(id: u32, create: bool) ?usize {
+    if (id == 0) return null;
+    var h: usize = (id *% 2654435761) & (LIT_CAP - 1);
+    var guard: usize = 0;
+    while (guard < LIT_CAP) : (guard += 1) {
+        if (lit_ids[h] == id) return h;
+        if (lit_ids[h] == 0) {
+            if (!create) return null;
+            lit_ids[h] = id;
+            return h;
+        }
+        h = (h + 1) & (LIT_CAP - 1);
+    }
+    return null;
+}
+fn litReg(id: u32, chunk: u32, p1: u32, p2: u32) void {
+    const slot = litFind(id, true) orelse return;
+    const valid: u32 = chunk & 7;
+    const ci: u32 = chunk >> 3;
+    if (lit_off[slot] == 0) {
+        lit_off[slot] = lit_buf_n + 1;
+    }
+    const base: u32 = lit_off[slot] - 1 + ci * 6;
+    if (base + 6 > lit_buf.len) return;
+    var k: u32 = 0;
+    while (k < 6) : (k += 1) {
+        const word: u32 = if (k < 3) p1 else p2;
+        const shift: u5 = @intCast(((if (k < 3) k else k - 3)) * 8);
+        lit_buf[base + k] = @truncate(word >> shift);
+    }
+    const end: u32 = ci * 6 + valid;
+    if (end > lit_len[slot]) lit_len[slot] = end;
+    if (lit_buf_n < base + 6) lit_buf_n = base + 6;
+}
+fn litGet(id: u32) u32 {
+    const slot = litFind(id, false) orelse return V_UNDEF;
+    if (lit_handles[slot] != 0) return lit_handles[slot];
+    const off: u32 = if (lit_off[slot] == 0) 0 else lit_off[slot] - 1;
+    const len: u32 = @min(lit_len[slot], @as(u32, @intCast(lit_buf.len)) - off);
+    const h = newStrBytes(lit_buf[off .. off + len]);
+    lit_handles[slot] = h;
+    return h;
+}
+const K_ENV2: u32 = 14;
+var env_pool: [96]u32 = [_]u32{0} ** 96;
+fn envAcquire(parent: u32, n_in: u32) u32 {
+    const n: u32 = @min(n_in, 95);
+    const h = env_pool[n];
+    if (h != 0) {
+        env_pool[n] = field(h, 2);
+        setField(h, 1, n);
+        setField(h, 2, parent);
+        var k: u32 = 0;
+        while (k < n) : (k += 1) setField(h, 3 + k, 0);
+        return h;
+    }
+    return newEnv2(parent, n);
+}
+fn envRelease(h: u32) void {
+    if (kindOf(h) != K_ENV2) return;
+    const n = field(h, 1);
+    if (n >= 96) return;
+    setField(h, 2, env_pool[n]);
+    env_pool[n] = h;
+}
+fn newEnv2(parent: u32, n: u32) u32 {
+    const h = allocRec(K_ENV2, 2 + n);
+    if (h == V_NULL) return V_NULL;
+    setField(h, 1, n);
+    setField(h, 2, parent);
+    return h;
+}
+fn env2Get(h: u32, up: u32, slot: u32) u32 {
+    var cur = h;
+    var k: u32 = 0;
+    while (k < up) : (k += 1) {
+        if (kindOf(cur) != K_ENV2) return V_UNDEF;
+        cur = field(cur, 2);
+    }
+    if (kindOf(cur) != K_ENV2 or slot >= field(cur, 1)) return V_UNDEF;
+    return field(cur, 3 + slot);
+}
+fn env2Set(h: u32, up: u32, slot: u32, v: u32) void {
+    var cur = h;
+    var k: u32 = 0;
+    while (k < up) : (k += 1) {
+        if (kindOf(cur) != K_ENV2) return;
+        cur = field(cur, 2);
+    }
+    if (kindOf(cur) != K_ENV2 or slot >= field(cur, 1)) return;
+    setField(cur, 3 + slot, v);
+}
+fn domAddVal(idv: u32, tagv: u32, clsv: u32, parentv: u32, attrv: u32) u32 {
+    const tagh = newStrFromVal(tagv);
+    const idh = newStrFromVal(idv);
+    const h = newDom(if (kindOf(tagh) == K_STR) tagh else newStrBytes("div"), if (kindOf(idh) == K_STR and strLen(idh) > 0) idh else V_UNDEF);
+    if (kindOf(h) != K_DOM) return V_NULL;
+    if (kindOf(tagh) == K_STR) {
+        var tb: [16]u8 = undefined;
+        const ts = toBuf(tagh, &tb);
+        if (std.mem.eql(u8, ts, "input") or std.mem.eql(u8, ts, "textarea")) {
+            const ah = newStrFromVal(attrv);
+            if (kindOf(ah) == K_STR) {
+                var ab: [512]u8 = undefined;
+                const as = toBuf(ah, &ab);
+                if (std.mem.indexOfScalar(u8, as, 0x1f)) |sep| {
+                    if (sep > 0) setPropC(h, "placeholder", newStrBytes(as[0..sep]));
+                    if (std.mem.indexOf(u8, as[sep + 1 ..], "ws") != null) { setPropC(h, "_ws", newStrBytes(" ")); setPropC(h, "_ws_nl", newStrBytes("\n")); }
+                } else if (as.len > 0) setPropC(h, "placeholder", newStrBytes(as));
+            }
+        } else {
+            const ah = newStrFromVal(attrv);
+            if (kindOf(ah) == K_STR) {
+                var ab: [512]u8 = undefined;
+                const as = toBuf(ah, &ab);
+                if (std.mem.indexOfScalar(u8, as, 0x1f)) |sep| {
+                    if (std.mem.indexOf(u8, as[sep + 1 ..], "ws") != null) { setPropC(h, "_ws", newStrBytes(" ")); setPropC(h, "_ws_nl", newStrBytes("\n")); }
+                }
+            }
+        }
+    }
+    const clsh = newStrFromVal(clsv);
+    if (kindOf(clsh) == K_STR and strLen(clsh) > 0) setPropC(h, "className", clsh);
+    if (kindOf(parentv) == K_STR and strLen(parentv) > 0) {
+        const ph = domFindById(parentv);
+        if (ph != V_NULL) domAppend(ph, h);
+    }
+    if (kindOf(idh) == K_STR and strLen(idh) > 0) domRegisterId(idh, h);
+    return h;
+}
+fn domDefTextVal(idv: u32, tv: u32) u32 {
+    const h = domFindById(newStrFromVal(idv));
+    if (h != V_NULL) domSetText(h, newStrFromVal(tv));
+    return V_UNDEF;
+}
+fn domDefStyleVal(idv: u32, sv: u32) u32 {
+    const h = domFindById(newStrFromVal(idv));
+    const sh = newStrFromVal(sv);
+    if (h != V_NULL and kindOf(sh) == K_STR) {
+        var b: [1024]u8 = undefined;
+        const t = toBuf(sh, &b);
+        parseStyleDecl(h, t);
+    }
+    return V_UNDEF;
+}
+fn cssRuleVal(selv: u32, declv: u32) u32 {
+    const n = rd(H_CSSN);
+    if (n >= MAX_CSS) return V_UNDEF;
+    wr(CSSREG + n * 2, newStrFromVal(selv));
+    wr(CSSREG + n * 2 + 1, newStrFromVal(declv));
+    wr(H_CSSN, n + 1);
+    return V_UNDEF;
+}
+fn callB(id: B, thisv: u32, argv: []const u32) u32 {
+    var i: u32 = 0;
+    while (i < argv.len) : (i += 1) pushArg(argv[i]);
+    const r = callBuiltin(id, thisv, @intCast(argv.len));
+    dropArgs(@intCast(argv.len));
+    return r;
+}
+fn callB1(id: B, thisv: u32, a0: u32) u32 { return callB(id, thisv, &[_]u32{a0}); }
+fn callB2(id: B, thisv: u32, a0: u32, a1: u32) u32 { return callB(id, thisv, &[_]u32{ a0, a1 }); }
+fn callB3(id: B, thisv: u32, x0: u32, x1: u32, x2: u32) u32 { return callB(id, thisv, &[_]u32{ x0, x1, x2 }); }
+fn numProp(h: u32, name: []const u8, dflt: f32) f32 {
+    const v = getPropC(h, name);
+    if (v == V_UNDEF or v == V_NULL) return dflt;
+    return numOf(v);
+}
+fn propOrNull(h: u32, name: []const u8) u32 {
+    const v = getPropC(h, name);
+    return if (v == V_UNDEF) V_NULL else v;
+}
 fn hostTyped(op: u32, args: []const i32) u32 {
     const a0: u32 = @bitCast(args[1]);
     const a1: u32 = @bitCast(args[2]);
     const a2v: u32 = @bitCast(args[3]);
+    const a3: u32 = if (args.len > 4) @bitCast(args[4]) else 0;
+    const a4: u32 = if (args.len > 5) @bitCast(args[5]) else 0;
     return switch (op) {
-        // WebGL methods / enum constants (existing dom_gl bridge handles the
-        // old selector path; these keep the typed window declared).
-        64, 65, 66, 67, 69, 70, 71, 72, 73 => 0,
-        68 => V_UNDEF,
+        // GL methods
+        64 => callB2(.gl_get_shader_param, V_UNDEF, a0, a1),
+        65 => callB1(.gl_get_shader_log, V_UNDEF, a0),
+        66 => callB2(.gl_get_program_param, V_UNDEF, a0, a1),
+        67 => callB1(.gl_get_program_log, V_UNDEF, a0),
+        68 => callB1(.gl_enable, V_UNDEF, a0),
+        69 => callB(.gl_uniform2f, V_UNDEF, &[_]u32{ a0, a1, a2v }),
+        70 => callB2(.gl_uniform3fv, V_UNDEF, a0, a1),
+        71 => callB2(.gl_uniform4fv, V_UNDEF, a0, a1),
+        72 => callB(.gl_uniform_mat4, V_UNDEF, &[_]u32{ a0, a1, a2v }),
+        73 => callB(.gl_buffer_data, V_UNDEF, &[_]u32{ a0, a1, a2v }),
         74 => fb(@floatFromInt(0x8B81)),
         75 => fb(@floatFromInt(0x8B82)),
         76 => fb(@floatFromInt(0x8B31)),
@@ -6100,116 +6431,309 @@ fn hostTyped(op: u32, args: []const i32) u32 {
         85 => fb(@floatFromInt(256)),
         86 => fb(@floatFromInt(2929)),
         87 => fb(@floatFromInt(2884)),
-        // document / window
-        88 => blk: { const idh = newStrFromVal(a0); const found = domFindById(idh); if (found != V_NULL) break :blk found; const h = newDom(newStrBytes("div"), idh); domRegisterId(idh, h); break :blk h; },
-        89 => newDom(newStrFromVal(a0), V_UNDEF),
-        90 => blk: { const res = newArray(); collectQuery(res, newStrFromVal(a0), false); break :blk res; },
-        91 => V_UNDEF,
-        92 => rd(H_DOM_ROOT),
-        93 => if (rd(H_NOW) != 0) V_FALSE else V_FALSE,
+        // document / window / storage / canvas / timers
+        88 => callB1(.doc_get_by_id, V_UNDEF, a0),
+        89 => callB1(.doc_create, V_UNDEF, a0),
+        90 => callB1(.doc_query_all, V_UNDEF, a0),
+        91 => callB2(.doc_add_listener, V_UNDEF, a0, a1),
+        92 => blk: { const b = getPropC(rd(H_IF_DOC), "body"); break :blk if (b == V_UNDEF) rd(H_DOM_ROOT) else b; },
+        93 => V_FALSE,
         94 => fb(0.0),
-        95, 96 => newPlain(),
-        97 => V_UNDEF,
-        // localStorage
-        98 => blk: { const st = rd(H_STORAGE); if (getPropHead(rd(hIdx(st) + 2), newStrFromVal(a0))) |v| break :blk v; break :blk V_UNDEF; },
-        99 => blk: { setPropRaw(rd(H_STORAGE), newStrFromVal(a0), newStrFromVal(a1)); break :blk V_UNDEF; },
-        100 => blk: {
-            const st = rd(H_STORAGE);
-            const kh = newStrFromVal(a0);
-            var p = rd(hIdx(st) + 2); var prev: u32 = 0; var guard: u32 = 0;
-            while (p != 0 and guard < 256) : (guard += 1) {
-                if (strEq(rd(p + 1), kh)) {
-                    if (prev == 0) setField(st, 2, rd(p)) else wr(prev, rd(p));
-                    break;
-                }
-                prev = p; p = rd(p);
-            }
-            break :blk V_UNDEF;
-        },
-        // canvas / timers
-        101 => newPlain(),
-        102, 103, 104, 105 => fb(0.0),
-        106 => blk: { _ = arrPush(rd(H_RAFN), a0); break :blk a0; },
-        107 => blk: { _ = arrPush(rd(H_TIMERS), a0); break :blk a0; },
+        95, 96 => makeAudioCtx(),
+        97 => callB2(.global_add_listener, V_UNDEF, a0, a1),
+        98 => callB1(.ld_get, V_UNDEF, a0),
+        99 => callB2(.ld_set, V_UNDEF, a0, a1),
+        100 => callB1(.ld_remove, V_UNDEF, a0),
+        101 => blk: { new_path_active = true; break :blk makeGLContext(); },
+        102 => fb(numProp(a0, "width", 512.0)),
+        103 => blk: { setPropC(a0, "width", a1); break :blk V_UNDEF; },
+        104 => fb(numProp(a0, "height", 384.0)),
+        105 => blk: { setPropC(a0, "height", a1); break :blk V_UNDEF; },
+        106 => callB1(.raf, V_UNDEF, a0),
+        107 => callB2(.setTimeout, V_UNDEF, a0, a1),
         // DOM element
-        108 => V_UNDEF,
-        109, 110 => a0,
-        111, 112, 113, 114 => V_UNDEF,
-        115 => a0,
-        116 => blk: { if (kindOf(a0) == K_DOM) { var b: [64]u8 = undefined; domAddClass(a0, toBuf(newStrFromVal(a1), &b), true); } break :blk V_UNDEF; },
-        117 => blk: { if (kindOf(a0) == K_DOM) { var b: [64]u8 = undefined; domAddClass(a0, toBuf(newStrFromVal(a1), &b), false); } break :blk V_UNDEF; },
-        118 => blk: { if (kindOf(a0) == K_DOM) { var b: [64]u8 = undefined; domAddClass(a0, toBuf(newStrFromVal(a1), &b), truthy(a2v)); } break :blk V_UNDEF; },
-        119 => fb(0.0),
-        120 => a0,
-        121 => blk: { if (kindOf(a0) == K_DOM) setPropRaw(a0, newStrFromVal(a1), a2v); break :blk V_UNDEF; },
-        122 => blk: { if (kindOf(a0) == K_DOM) domSetText(a0, a1); break :blk V_UNDEF; },
-        123 => if (kindOf(a0) == K_DOM) getPropC(a0, "textContent") else V_UNDEF,
-        124 => blk: { if (kindOf(a0) == K_DOM) setPropRaw(a0, newStrBytes("innerHTML"), a1); break :blk V_UNDEF; },
-        125 => if (kindOf(a0) == K_DOM) getPropC(a0, "innerHTML") else V_UNDEF,
-        126 => if (kindOf(a0) == K_DOM) getPropC(a0, "value") else V_UNDEF,
-        127 => blk: { if (kindOf(a0) == K_DOM) setPropRaw(a0, newStrBytes("value"), a1); break :blk V_UNDEF; },
-        128, 130 => if (kindOf(a0) == K_DOM) getPropC(a0, "width") else fb(0.0),
-        129 => blk: { if (kindOf(a0) == K_DOM) setPropRaw(a0, newStrBytes("width"), a1); break :blk V_UNDEF; },
-        131 => blk: { if (kindOf(a0) == K_DOM) setPropRaw(a0, newStrBytes("height"), a1); break :blk V_UNDEF; },
-        132 => if (kindOf(a0) == K_DOM) getPropC(a0, "hidden") else fb(0.0),
-        133 => blk: { if (kindOf(a0) == K_DOM) setPropRaw(a0, newStrBytes("hidden"), a1); break :blk V_UNDEF; },
-        134 => if (kindOf(a0) == K_DOM) getPropC(a0, "children") else V_UNDEF,
-        135 => if (kindOf(a0) == K_DOM) getPropC(a0, "id") else V_UNDEF,
-        136 => blk: { if (kindOf(a0) == K_DOM) setPropRaw(a0, newStrBytes("id"), a1); break :blk V_UNDEF; },
-        137 => blk: { if (kindOf(a0) == K_DOM) setPropRaw(a0, newStrBytes("href"), a1); break :blk V_UNDEF; },
-        138 => blk: { if (kindOf(a0) == K_DOM) setPropRaw(a0, newStrBytes("download"), a1); break :blk V_UNDEF; },
-        139 => if (kindOf(a0) == K_DOM) getPropC(a0, "files") else V_UNDEF,
-        140 => blk: { if (kindOf(a0) == K_DOM) setPropRaw(a0, newStrBytes("className"), a1); break :blk V_UNDEF; },
-        141 => blk: { if (kindOf(a0) == K_DOM) setPropRaw(a0, newStrBytes("title"), a1); break :blk V_UNDEF; },
-        142 => blk: { if (kindOf(a0) == K_DOM) setPropRaw(a0, newStrBytes("type"), a1); break :blk V_UNDEF; },
-        143 => blk: { if (kindOf(a0) == K_DOM) setPropRaw(a0, newStrBytes("placeholder"), a1); break :blk V_UNDEF; },
-        144 => V_UNDEF,
-        // event objects
-        145, 146, 147, 148, 151 => fb(0.0),
-        149, 150, 152, 153 => V_UNDEF,
-        154, 155 => if (kindOf(a0) == K_OBJ) getPropC(a0, "target") else V_UNDEF,
+        108 => callB2(.el_add_listener, a0, a1, a2v),
+        109 => callB1(.el_append_child, a0, a1),
+        110 => blk: {
+            const argv = [_]u32{ a1, a2v, a3 };
+            var i: u32 = 0;
+            while (i < 3) : (i += 1) { if (argv[i] != 0 and argv[i] != V_UNDEF) _ = callB1(.el_append_child, a0, argv[i]); }
+            break :blk a1;
+        },
+        111 => callB(.el_remove, a0, &[_]u32{}),
+        112 => callB(.el_click, a0, &[_]u32{}),
+        113 => V_UNDEF,
+        114 => V_UNDEF,
+        115 => if (kindOf(a0) == K_DOM) rd(hIdx(a0) + 8) else V_UNDEF,
+        116 => callB1(.cl_add, a0, a1),
+        117 => callB1(.cl_remove, a0, a1),
+        118 => callB2(.cl_toggle, a0, a1, a2v),
+        119 => callB1(.cl_contains, a0, a1),
+        120 => if (kindOf(a0) == K_DOM) rd(hIdx(a0) + 7) else V_UNDEF,
+        121 => callB2(.st_set_property, a0, a1, a2v),
+        122 => blk: { if (kindOf(a0) == K_DOM) domSetText(a0, newStrFromVal(a1)); break :blk V_UNDEF; },
+        123 => if (kindOf(a0) == K_DOM) domText(a0) else getPropC(a0, "textContent"),
+        124 => blk: { if (kindOf(a0) == K_DOM) domSetText(a0, newStrFromVal(a1)); break :blk V_UNDEF; },
+        125 => if (kindOf(a0) == K_DOM) domText(a0) else getPropC(a0, "innerHTML"),
+        126 => getPropC(a0, "value"),
+        127 => blk: { setPropC(a0, "value", a1); break :blk V_UNDEF; },
+        128, 130 => fb(numProp(a0, "width", 0.0)),
+        129 => blk: { setPropC(a0, "width", a1); break :blk V_UNDEF; },
+        131 => blk: { setPropC(a0, "height", a1); break :blk V_UNDEF; },
+        132 => getPropC(a0, "hidden"),
+        133 => blk: { setPropC(a0, "hidden", a1); break :blk V_UNDEF; },
+        134 => propOrNull(a0, "children"),
+        135 => callB1(.el_get_attr, a0, a1),
+        136 => callB2(.el_set_attr, a0, a1, a2v),
+        137 => blk: { setPropC(a0, "href", a1); break :blk V_UNDEF; },
+        138 => blk: { setPropC(a0, "download", a1); break :blk V_UNDEF; },
+        139 => propOrNull(a0, "files"),
+        140 => blk: { setPropC(a0, "className", a1); break :blk V_UNDEF; },
+        141 => blk: { setPropC(a0, "title", a1); break :blk V_UNDEF; },
+        142 => blk: { setPropC(a0, "type", a1); break :blk V_UNDEF; },
+        143 => blk: { setPropC(a0, "placeholder", a1); break :blk V_UNDEF; },
+        144 => callB1(.el_closest, a0, a1),
+        // events
+        145 => fb(numProp(a0, "pointerId", 0.0)),
+        146 => fb(numProp(a0, "clientX", 0.0)),
+        147 => fb(numProp(a0, "clientY", 0.0)),
+        148 => fb(numProp(a0, "deltaY", 0.0)),
+        149 => propOrNull(a0, "key"),
+        150 => blk: {
+            const c_v = getPropC(a0, "code");
+            if (c_v != V_UNDEF and c_v != V_NULL) break :blk c_v;
+            const key = getPropC(a0, "key");
+            var kb: [32]u8 = undefined;
+            const ks = toBuf(key, &kb);
+            if (std.mem.eql(u8, ks, "ArrowLeft")) break :blk newStrBytes("ArrowLeft");
+            if (std.mem.eql(u8, ks, "ArrowRight")) break :blk newStrBytes("ArrowRight");
+            if (std.mem.eql(u8, ks, "ArrowUp")) break :blk newStrBytes("ArrowUp");
+            if (std.mem.eql(u8, ks, "ArrowDown")) break :blk newStrBytes("ArrowDown");
+            if (ks.len == 1 and ks[0] >= 'a' and ks[0] <= 'z') {
+                var cb: [8]u8 = .{ 'K', 'e', 'y', 'A', 0, 0, 0, 0 };
+                cb[3] = ks[0] - 32;
+                break :blk newStrBytes(cb[0..4]);
+            }
+            if (std.mem.eql(u8, ks, " ")) break :blk newStrBytes("Space");
+            break :blk newStrBytes("");
+        },
+        151 => fb(numProp(a0, "button", 0.0)),
+        152 => propOrNull(a0, "pointerType"),
+        153 => propOrNull(a0, "type"),
+        154 => propOrNull(a0, "target"),
+        155 => propOrNull(a0, "dataTransfer"),
         156, 157 => V_UNDEF,
         // WebAudio
-        158, 159, 160, 161, 162, 163 => newPlain(),
-        164 => V_UNDEF,
-        165, 167 => fb(0.0),
-        166 => newPlain(),
-        168 => newStrBytes("running"),
-        169 => if (kindOf(a0) == K_OBJ) getPropC(a0, "type") else V_UNDEF,
-        170 => blk: { if (kindOf(a0) == K_OBJ) setPropRaw(a0, newStrBytes("type"), a1); break :blk V_UNDEF; },
-        171 => if (kindOf(a0) == K_OBJ) getPropC(a0, "buffer") else V_UNDEF,
-        172 => blk: { if (kindOf(a0) == K_OBJ) setPropRaw(a0, newStrBytes("buffer"), a1); break :blk V_UNDEF; },
-        173, 174, 175 => V_UNDEF,
-        176 => blk: { const p = newPlain(); setPropC(p, "value", fb(0.0)); break :blk p; },
-        177 => blk: { const p = newPlain(); setPropC(p, "value", fb(0.0)); break :blk p; },
-        178 => fb(0.0),
-        179, 180, 181, 182, 183 => V_UNDEF,
-        184 => newArray(),
+        158 => makeAudioCtx(),
+        159 => callB(.au_create_gain, a0, &[_]u32{}),
+        160 => callB(.au_create_osc, a0, &[_]u32{}),
+        161 => callB(.au_create_biquad, a0, &[_]u32{}),
+        162 => callB(.au_create_buffer, a0, &[_]u32{ a1, a2v, a3 }),
+        163 => callB(.au_create_bufsrc, a0, &[_]u32{}),
+        164 => callB(.au_resume, a0, &[_]u32{}),
+        165 => fb(numProp(a0, "currentTime", 0.0)),
+        166 => propOrNull(a0, "destination"),
+        167 => fb(numProp(a0, "sampleRate", 44100.0)),
+        168 => propOrNull(a0, "state"),
+        169 => propOrNull(a0, "type"),
+        170 => blk: { setPropC(a0, "type", a1); break :blk V_UNDEF; },
+        171 => propOrNull(a0, "buffer"),
+        172 => blk: { setPropC(a0, "buffer", a1); break :blk V_UNDEF; },
+        173 => callB1(.au_connect, a0, a1),
+        174 => callB2(.au_start, a0, a1, 0),
+        175 => callB2(.au_stop, a0, a1, 0),
+        176 => propOrNull(a0, "frequency"),
+        177 => propOrNull(a0, "gain"),
+        178 => fb(numProp(a0, "value", 0.0)),
+        179 => callB1(.au_set_value, a0, a1),
+        180 => callB2(.au_set_value, a0, a1, a2v),
+        181 => callB2(.au_exp_ramp, a0, a1, a2v),
+        182 => callB2(.au_linear_ramp, a0, a1, a2v),
+        183 => callB(.au_set_target, a0, &[_]u32{ a1, a2v, a3 }),
+        184 => callB1(.au_get_channel, a0, a1),
         // files / blob / URL / clipboard / console
         185 => newPlain(),
-        186, 187 => V_UNDEF,
-        188 => V_UNDEF,
-        189 => newStrBytes(""),
+        186 => blk: { setPropC(a0, "onload", a1); break :blk V_UNDEF; },
+        187 => blk: { const r = getPropC(a1, "content"); setPropC(a0, "result", r); break :blk V_UNDEF; },
+        188 => propOrNull(a0, "result"),
+        189 => propOrNull(a0, "name"),
         190 => newPlain(),
         191 => newStrBytes("blob:typed"),
         192 => V_UNDEF,
         193 => V_UNDEF,
-        // remaining typed math
         194 => blk: { const x = bf(a0); const y = bf(a1); const z = bf(a2v); break :blk fb(@sqrt(x * x + y * y + z * z)); },
         195 => fb(3.1415927),
         196 => fb(0.70710677),
+        // A12.4 new-lowering bridge ops (not in the typed host surface)
+        197 => blk: { litReg(@intCast(@max(0, fi(args[1]))), @intCast(@max(0, fi(args[2]))), @intCast(@max(0, fi(args[3]))), @intCast(@max(0, fi(args[4])))); break :blk V_UNDEF; },
+        198 => litGet(@intCast(@max(0, fi(args[1])))),
+        199 => newEnv2(a0, @intCast(@max(0, fi(args[2])))),
+        265 => envAcquire(a0, @intCast(@max(0, fi(args[2])))),
+        266 => blk: { envRelease(a0); break :blk V_UNDEF; },
+        200 => env2Get(a0, @intCast(@max(0, fi(args[2]))), @intCast(@max(0, fi(args[3])))),
+        201 => blk: { env2Set(a0, @intCast(@max(0, fi(args[2]))), @intCast(@max(0, fi(args[3]))), @bitCast(args[4])); break :blk V_UNDEF; },
+        202 => getProp(a0, a1),
+        203 => blk: { setProp(a0, a1, a2v); break :blk a2v; },
+        204 => newStrFromVal(a0),
+        205 => blk: {
+            const tk: u32 = @intCast(@max(0, @min(3, fi(args[1]))));
+            if (kindOf(a1) == K_ARR or kindOf(a1) == K_TYPED or kindOf(a1) == K_SET or kindOf(a1) == K_STR) {
+                const n = iterLen(a1);
+                const out = newTyped(tk, n);
+                var i: u32 = 0;
+                while (i < n) : (i += 1) typedSet(out, i, iterGet(a1, i));
+                break :blk out;
+            }
+            const n: u32 = @intCast(@max(0, @as(i64, @intFromFloat(@max(0.0, numOf(a1))))));
+            break :blk newTyped(tk, n);
+        },
+        206 => V_TRUE,
+        207 => V_FALSE,
+        208 => V_NULL,
+        209 => V_UNDEF,
+        210 => callB1(.el_get_context, a0, a1),
+        // runtime JS method / conversion helpers for the A12.4 lowering
+        211 => blk: { const is_arr = kindOf(a0) == K_ARR; break :blk if (is_arr) V_TRUE else V_FALSE; },
+        212 => fb(numOf(a0)),
+        213 => newStrFromVal(a0),
+        214 => opUn(4, a0),
+        215 => blk: { const n = numOf(a0); break :blk if (n != n) V_TRUE else V_FALSE; },
+        216 => blk: { const n = numOf(a0); break :blk if (n == n and !std.math.isInf(n)) V_TRUE else V_FALSE; },
+        217 => callB(.parseInt, V_UNDEF, &[_]u32{ newStrFromVal(a0), a1 }),
+        218 => callB1(.string_fromCharCode, V_UNDEF, a0),
+        219 => callB1(.json_parse, V_UNDEF, newStrFromVal(a0)),
+        220 => callB1(.json_stringify, V_UNDEF, a0),
+        221 => callB2(.obj_assign, V_UNDEF, a0, a1),
+        222 => callB(.arr_from, V_UNDEF, &[_]u32{a0}),
+        223 => makeRegexp(a0, a1),
+        224 => callB(.re_test, a0, &[_]u32{newStrFromVal(a1)}),
+        226 => callB(.str_trim, newStrFromVal(a0), &[_]u32{}),
+        227 => callB(.str_toLowerCase, newStrFromVal(a0), &[_]u32{}),
+        228 => callB(.str_toUpperCase, newStrFromVal(a0), &[_]u32{}),
+        229 => callB(.str_replace, newStrFromVal(a0), &[_]u32{ a1, a2v }),
+        230 => blk: {
+            if (kindOf(a0) == K_STR) break :blk callB(.str_slice, a0, &[_]u32{ a1, a2v });
+            if (kindOf(a0) == K_TYPED) break :blk callB(.ta_slice, a0, &[_]u32{ a1, a2v });
+            break :blk callB(.arr_slice, a0, &[_]u32{ a1, a2v });
+        },
+        231 => blk: {
+            if (kindOf(a0) == K_STR) break :blk callB(.str_includes, a0, &[_]u32{newStrFromVal(a1)});
+            break :blk callB(.arr_includes, a0, &[_]u32{a1});
+        },
+        232 => blk: {
+            if (kindOf(a0) == K_STR) break :blk callB(.str_indexOf, a0, &[_]u32{newStrFromVal(a1)});
+            break :blk callB(.arr_indexOf, a0, &[_]u32{a1});
+        },
+        233 => callB(.str_split, newStrFromVal(a0), &[_]u32{a1}),
+        234 => callB(.str_match, newStrFromVal(a0), &[_]u32{a1}),
+        235 => blk: {
+            var b: [512]u8 = undefined;
+            const sb = toBuf(newStrFromVal(a0), &b);
+            const idx: i64 = @intFromFloat(@max(0.0, numOf(a1)));
+            if (idx < 0 or idx >= @as(i64, @intCast(sb.len))) break :blk fb(std.math.nan(f32));
+            break :blk fb(@floatFromInt(sb[@intCast(idx)]));
+        },
+        236 => if (a1 == V_UNDEF) callB(.arr_join, a0, &[_]u32{}) else callB(.arr_join, a0, &[_]u32{newStrFromVal(a1)}),
+        238 => callB(.arr_pop, a0, &[_]u32{}),
+        239 => callB(.arr_splice, a0, &[_]u32{ a1, a2v }),
+        240 => callB1(.set_add, a0, a1),
+        241 => callB1(.set_has, a0, a1),
+        242 => callB2(.map_set, a0, a1, a2v),
+        243 => callB1(.map_get, a0, a1),
+        244 => callB1(.map_has, a0, a1),
+        245 => if (kindOf(a0) == K_SET) callB1(.set_delete, a0, a1) else callB1(.map_delete, a0, a1),
+        246 => callB(.ta_set, a0, &[_]u32{ a1, a2v }),
+        247 => callB(.ta_subarray, a0, &[_]u32{ a1, a2v }),
+        248 => callB(.number_toFixed, a0, &[_]u32{a1}),
+        250 => blk: {
+            // strict equality / identity for runtime handles
+            if (a0 == a1) break :blk V_TRUE;
+            const ha = isHeap(a0);
+            const hb = isHeap(a1);
+            if (ha or hb) break :blk V_FALSE;
+            const na = numOf(a0);
+            const nb = numOf(a1);
+            if (na != na or nb != nb) break :blk V_FALSE;
+            break :blk if (na == nb) V_TRUE else V_FALSE;
+        },
+        251 => blk: { const t = opUn(4, a0); break :blk t; },
+        252 => blk: { const vs = switch (a0) {
+            V_UNDEF => "undefined", V_NULL => "object", V_TRUE, V_FALSE => "boolean",
+            else => if (isHeap(a0)) switch (kindOf(a0)) {
+                K_STR => "string", K_ARR, K_TYPED => "object", K_CLOSURE => "function", K_REGEXP => "object", else => "object",
+            } else "number",
+        }; break :blk newStrBytes(vs); },
+        253 => blk: { const s = newStrFromVal(a0); const f = callB1(.parseFloat, V_UNDEF, s); break :blk f; },
+        254 => callB1(.isNaN, V_UNDEF, a0),
+        255 => callB1(.isFinite, V_UNDEF, a0),
+        256 => blk: {
+            if (kindOf(a0) == K_SET) break :blk callB1(.set_has, a0, a1);
+            if (kindOf(a0) == K_MAP) break :blk callB1(.map_has, a0, a1);
+            break :blk if (getPropHead(propHead(a0), a1) != null) V_TRUE else V_FALSE;
+        },
+        257 => callB1(.map_get, a0, a1),
+        258 => if (kindOf(a0) == K_SET) callB1(.set_clear, a0, a1) else callB1(.map_clear, a0, a1),
+        260 => domAddVal(a0, a1, a2v, a3, a4),
+        261 => domDefTextVal(a0, a1),
+        262 => domDefStyleVal(a0, a1),
+        263 => cssRuleVal(a0, a1),
+        264 => getProp(rd(H_GLOBALS), newStrFromVal(a0)),
         else => blk: { setErr(9, op); break :blk V_UNDEF; },
     };
 }
-
+pub fn legacyGL(sel: u8, args: []const i32) i32 {
+    ensureInit();
+    var raw = [_]u32{0} ** 6;
+    var n: u32 = 0;
+    while (n < 6) : (n += 1) raw[n] = @bitCast(args[n]);
+    const r: u32 = switch (sel) {
+        0 => callB1(.gl_create_shader, V_UNDEF, raw[0]),
+        1 => callB2(.gl_shader_source, V_UNDEF, raw[0], raw[1]),
+        2 => callB1(.gl_compile_shader, V_UNDEF, raw[0]),
+        3 => callB(.gl_create_program, V_UNDEF, &[_]u32{}),
+        4 => callB2(.gl_attach_shader, V_UNDEF, raw[0], raw[1]),
+        5 => callB1(.gl_link_program, V_UNDEF, raw[0]),
+        6 => callB1(.gl_use_program, V_UNDEF, raw[0]),
+        7 => callB2(.gl_get_attrib_loc, V_UNDEF, raw[0], raw[1]),
+        8 => callB2(.gl_get_uniform_loc, V_UNDEF, raw[0], raw[1]),
+        9 => callB1(.gl_enable_attrib, V_UNDEF, raw[0]),
+        10 => callB(.gl_vertex_attrib, V_UNDEF, &[_]u32{ raw[0], raw[1], raw[2], raw[3], raw[4], raw[5] }),
+        11 => callB(.gl_uniform_mat4, V_UNDEF, &[_]u32{ raw[0], raw[1], raw[2] }),
+        12 => callB(.gl_uniform3f, V_UNDEF, &[_]u32{ raw[0], raw[1], raw[2], raw[3] }),
+        13 => callB(.gl_uniform3f, V_UNDEF, &[_]u32{ raw[0], raw[1], raw[2], raw[3] }),
+        14 => callB2(.gl_uniform1f, V_UNDEF, raw[0], raw[1]),
+        15 => callB2(.gl_uniform1i, V_UNDEF, raw[0], raw[1]),
+        16 => callB(.gl_clear_color, V_UNDEF, &[_]u32{ raw[0], raw[1], raw[2], raw[3] }),
+        17 => callB1(.gl_clear, V_UNDEF, raw[0]),
+        19 => callB(.gl_viewport, V_UNDEF, &[_]u32{ raw[0], raw[1], raw[2], raw[3] }),
+        20 => callB(.gl_draw_elements, V_UNDEF, &[_]u32{ raw[0], raw[1], raw[2], raw[3] }),
+        21 => callB(.gl_draw_arrays, V_UNDEF, &[_]u32{ raw[0], raw[1], raw[2] }),
+        22 => callB(.gl_create_buffer, V_UNDEF, &[_]u32{}),
+        23 => callB2(.gl_bind_buffer, V_UNDEF, raw[0], raw[1]),
+        24 => callB(.gl_buffer_data, V_UNDEF, &[_]u32{ raw[0], raw[1], raw[2] }),
+        25 => callB(.gl_present, V_UNDEF, &[_]u32{}),
+        else => V_UNDEF,
+    };
+    // Old typed dom_* intrinsics carry integer handles/values (the LILA
+    // caller wraps results in f32(...)); convert the JS value to its integer
+    // value, not to f32 bits.
+    return toI32(r);
+}
 var dbg_calls: u64 = 0;
+var dbg_last_op: u32 = 0;
+var dbg_hist: [512]u32 = [_]u32{0} ** 512;
+var dbg_ring: [32]u32 = [_]u32{0} ** 32;
+var dbg_ring_n: u32 = 0;
 pub fn exec(sel: u8, sid: u32, extra: u8, args: []const i32) i32 {
     _ = extra;
     ensureInit();
     wr(H_ROSID, sid);
     if (sel != 65) return 0;
-    const op: u32 = @intCast(@max(0, @min(255, fi(args[0]))));
+    const op: u32 = @intCast(@max(0, @min(511, fi(args[0]))));
     dbg_calls +%= 1;
+    dbg_last_op = op;
+    if (op < 512) dbg_hist[op] +%= 1;
+    dbg_ring[dbg_ring_n & 31] = op; dbg_ring_n +%= 1;
     const a0: u32 = @bitCast(args[1]);
     const a1: u32 = @bitCast(args[2]);
     const a2v: u32 = @bitCast(args[3]);
@@ -6255,7 +6779,7 @@ pub fn exec(sel: u8, sid: u32, extra: u8, args: []const i32) i32 {
         37 => fb(numOf(a0)),
         38 => newStrFromVal(a0),
         39 => opMath(fi(args[1]), bf(a1), bf(a2v)),
-        40 => blk: { const r = biMath(.math_random, 0); break :blk r; },
+        40 => mkB(@intFromEnum(B.math_random)),
         41 => rd(H_NOW),
         42 => blk: { frameBegin(); break :blk V_UNDEF; },
         43 => blk: { frameEnd(); break :blk V_UNDEF; },
@@ -6365,6 +6889,9 @@ fn getElem(obj: u32, key: u32) u32 {
         if (idx < 0 or idx >= @as(i32, @intCast(strLen(obj)))) return V_UNDEF;
         var b = [1]u8{strByte(obj, @intCast(idx))};
         return newStrBytes(b[0..1]);
+    }
+    if (kindOf(obj) == K_SET) {
+        return iterGet(obj, @intCast(@max(0, toI32(key))));
     }
     if (kindOf(obj) == K_MAP) {
         const i = mapFind(obj, key);

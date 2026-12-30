@@ -351,6 +351,7 @@ struct FnScope {
     slot_count: u32,
     frame_name: String,
     capture_env: String,
+    escapes: bool,
 }
 
 struct LoopCtx {
@@ -384,6 +385,8 @@ struct Lowerer {
     host_calls: Vec<HostCallSite>,
     var_kinds: HashMap<String, HK>,
     event_vars: BTreeSet<String>,
+    str_lits: BTreeMap<u32, String>,
+    dom_init_calls: Vec<String>,
 }
 
 // We cannot store cloned AST nodes easily for every type; top-level function
@@ -415,7 +418,66 @@ impl Lowerer {
             host_calls: Vec::new(),
             var_kinds: HashMap::new(),
             event_vars: BTreeSet::new(),
+            str_lits: BTreeMap::new(),
+            dom_init_calls: Vec::new(),
         }
+    }
+
+    fn intern_str(&mut self, s: &str) -> f32 {
+        let id = str_id(s);
+        self.str_lits.entry(id as u32).or_insert_with(|| s.to_string());
+        id
+    }
+    fn str_expr(&mut self, s: &str) -> String {
+        let id = self.intern_str(s);
+        format!("__js_str({})", flit(id as f64))
+    }
+    fn key_expr(&mut self, k: &PropKey) -> String {
+        let s = match k { PropKey::Ident(s) => s.clone(), PropKey::Str(s) => s.clone(), PropKey::Num(s) => s.clone() };
+        self.str_expr(&s)
+    }
+
+    fn prepare_dom(&mut self, html: &str) {
+        let page = super::dom_html::parse_page(html);
+        let mut k = 0usize;
+        for (sel, decl) in &page.css_rules {
+            let se = self.str_expr(sel);
+            let de = self.str_expr(decl);
+            self.dom_init_calls.push(format!("  let __dm{} = jsrt(263.0f, {}, {}, 0.0f, 0.0f, 0.0f);\n", k, se, de));
+            k += 1;
+        }
+        for (idx, n) in page.nodes.iter().enumerate() {
+            let id = self.str_expr(&n.key);
+            let tag = self.str_expr(&n.tag);
+            let cls = self.str_expr(&n.cls);
+            let par = match n.parent { Some(p) => self.str_expr(&page.nodes[p].key), None => "__js_undef()".into() };
+            let attrs = format!("{}\u{1f}{}", n.placeholder, if n.ws_gap { "ws" } else { "" });
+            let at = self.str_expr(&attrs);
+            self.dom_init_calls.push(format!("  let __dm{} = jsrt(260.0f, {}, {}, {}, {}, {});\n", k, id, tag, cls, par, at));
+            k += 1;
+            let _ = idx;
+        }
+        for (idx, n) in page.nodes.iter().enumerate() {
+            if !n.text.is_empty() {
+                let id = self.str_expr(&n.key);
+                let tx = self.str_expr(&n.text);
+                self.dom_init_calls.push(format!("  let __dm{} = jsrt(261.0f, {}, {}, 0.0f, 0.0f, 0.0f);\n", k, id, tx));
+                k += 1;
+            }
+            let st = page.final_styles.get(idx).cloned().unwrap_or_default();
+            if !st.is_empty() {
+                let id = self.str_expr(&n.key);
+                let se = self.str_expr(&st);
+                self.dom_init_calls.push(format!("  let __dm{} = jsrt(262.0f, {}, {}, 0.0f, 0.0f, 0.0f);\n", k, id, se));
+                k += 1;
+            }
+        }
+    }
+    fn dom_init_text(&self) -> String {
+        let mut out = String::from("fn __js_dom_init() {\n");
+        for c in &self.dom_init_calls { out.push_str(c); }
+        out.push_str("  return 0.0f;\n}\n");
+        out
     }
 
     fn stmt(&mut self, s: &str) {
@@ -529,16 +591,40 @@ impl Lowerer {
     }
 
     fn resolve_ident(&mut self, name: &str) -> Result<String, String> {
-        if name == "undefined" { return Ok("0.0f".into()); }
-        if name == "NaN" { return Ok("0.0f".into()); }
+        if name == "undefined" { return Ok("__js_undef()".into()); }
+        if name == "NaN" { return Ok("__js_bin(3.0f, 0.0f, 0.0f)".into()); }
         if name == "Infinity" { return Ok("1.0e30f".into()); }
         let cur_frame = self.fn_stack.last().map(|f| f.frame_name.clone()).unwrap_or_else(|| "0.0f".into());
-        for (depth, fs) in self.fn_stack.iter().rev().enumerate() {
-            if let Some(slot) = fs.vars.get(name) {
-                return Ok(format!("__js_env_get({}, {}, {})", cur_frame, flit(depth as f64), flit(*slot as f64)));
+        if !self.in_main {
+            for (depth, fs) in self.fn_stack.iter().rev().enumerate() {
+                if let Some(slot) = fs.vars.get(name) {
+                    return Ok(format!("__js_env_get({}, {}, {})", cur_frame, flit(depth as f64), flit(*slot as f64)));
+                }
             }
         }
         if let Some(g) = self.top_global_map.get(name) { return Ok(g.clone()); }
+        // Browser window metrics read live from the runtime globals so the
+        // ?live=1 viewport and the fixed compare viewport both see the real
+        // innerWidth/innerHeight/devicePixelRatio values.
+        if matches!(name, "innerWidth" | "innerHeight" | "devicePixelRatio") {
+            let k = self.intern_str(name);
+            return Ok(format!("__js_global_get(__js_str({}))", flit(k as f64)));
+        }
+        // Builtin/global values used as first-class callbacks or values (for
+        // example arr.map(String) or setTimeout(fn)) read the live runtime
+        // global object; a bare placeholder slot is never initialised.
+        if matches!(name,
+            "String" | "Number" | "Boolean" | "Array" | "Object" | "RegExp" | "Set" | "Map" |
+            "Float32Array" | "Uint32Array" | "Uint16Array" | "Uint8Array" |
+            "AudioContext" | "webkitAudioContext" | "Math" | "JSON" | "Date" |
+            "window" | "document" | "localStorage" | "performance" | "console" |
+            "parseInt" | "parseFloat" | "isNaN" | "isFinite" |
+            "requestAnimationFrame" | "setTimeout" | "clearTimeout" |
+            "addEventListener" | "removeEventListener"
+        ) {
+            let k = self.intern_str(name);
+            return Ok(format!("__js_global_get(__js_str({}))", flit(k as f64)));
+        }
         // host or builtin global placeholder
         if let Some(g) = self.host_globals.get(name) { return Ok(g.clone()); }
         let g = self.alloc_global_expr();
@@ -549,11 +635,13 @@ impl Lowerer {
     fn store_var(&mut self, name: &str, val: &str, declare_local: bool) -> Result<(), String> {
         // search local frames first
         let cur_frame = self.fn_stack.last().map(|f| f.frame_name.clone()).unwrap_or_else(|| "0.0f".into());
-        for (depth, fs) in self.fn_stack.iter().enumerate().rev() {
-            if let Some(slot) = fs.vars.get(name) {
-                let depth_from_current = self.fn_stack.len() - 1 - depth;
-                self.stmt(&format!("let __sv = __js_env_set({}, {}, {}, {});", cur_frame, flit(depth_from_current as f64), flit(*slot as f64), val));
-                return Ok(());
+        if !self.in_main {
+            for (depth, fs) in self.fn_stack.iter().enumerate().rev() {
+                if let Some(slot) = fs.vars.get(name) {
+                    let depth_from_current = self.fn_stack.len() - 1 - depth;
+                    self.stmt(&format!("let __sv = __js_env_set({}, {}, {}, {});", cur_frame, flit(depth_from_current as f64), flit(*slot as f64), val));
+                    return Ok(());
+                }
             }
         }
         if let Some(g) = self.top_global_map.get(name).cloned() {
@@ -601,8 +689,8 @@ impl Lowerer {
             Pattern::Object(props) => {
                 let t = self.emit_let(val);
                 for pr in props {
-                    let k = prop_key_id(&pr.key);
-                    let v = self.emit_call(&format!("__js_getprop({}, {})", t, flit(k as f64)));
+                    let k = self.key_expr(&pr.key);
+                    let v = self.emit_call(&format!("__js_getprop({}, {})", t, k));
                     self.bind_pattern(&pr.value, &v, declare_local)?;
                 }
                 Ok(())
@@ -664,6 +752,7 @@ impl Lowerer {
             slot_count,
             frame_name: "__frame".into(),
             capture_env: "__env".into(),
+            escapes: false,
         }
     }
 
@@ -722,6 +811,7 @@ impl Lowerer {
                 self.fn_arities.push(nparams.len());
                 self.compile_function(nid, nparams, nbody, None, None, false)?;
                 let ar = nparams.len();
+                self.fn_stack.last_mut().unwrap().escapes = true;
                 let mk = format!("__js_make_closure({}, __frame, {})", flit((nid + 1) as f64), flit(ar as f64));
                 let ch = self.emit_let(&mk);
                 self.store_var(&name, &ch, true)?;
@@ -753,6 +843,8 @@ impl Lowerer {
         self.temp_n = saved_temps;
         self.loops = saved_loops;
         self.in_main = saved_in_main;
+        let fn_escapes = self.fn_stack.last().unwrap().escapes;
+        let self_scope_slots = self.fn_stack.last().unwrap().slot_count;
         // pop the scope (must be last; nested compile pushes/pops its own)
         self.fn_stack.pop();
         // signature
@@ -792,6 +884,12 @@ impl Lowerer {
         } else {
             format!("fn __jsf_{}({}) {{\n{}}}\n", id, sig, body_text)
         };
+        let mut text = text;
+        if !is_main && !fn_escapes {
+            let new_pro = format!("__js_env_acquire(__env, {})", flit(self_scope_slots as f64));
+            text = text.replacen(&format!("__js_env_new(__env, {})", flit(self_scope_slots as f64)), &new_pro, 1);
+            text = wrap_env_returns(&text);
+        }
         if id >= self.fn_texts.len() {
             return Err(format!("front/js-lower: E_JS_LOWER_INTERNAL: fn id {} out of range", id));
         }
@@ -815,6 +913,7 @@ impl Lowerer {
             let mk = format!("__js_make_closure({}, 0.0f, {})", flit((id + 1) as f64), flit(ar as f64));
             let ch = self.emit_let(&mk);
             self.stmt(&format!("{} = {};", g, ch));
+            self.out.push_str("  // __CUT__\n");
         }
         let tmp_body = std::mem::replace(&mut self.out, String::new());
         let old_loop = std::mem::take(&mut self.loops);
@@ -822,15 +921,32 @@ impl Lowerer {
         self.temp_n = 0;
         let old_in_main = self.in_main;
         self.in_main = true;
-        self.lower_stmt_list(&prog.body)?;
+        for st in &prog.body {
+            if matches!(st, Stmt::FunctionDecl { .. }) {
+                continue;
+            }
+            self.lower_stmt(st)?;
+            self.out.push_str("  // __CUT__\n");
+        }
         self.in_main = old_in_main;
         let main_body = format!("{}\n{}", tmp_body, self.out);
         self.out = saved;
         self.temp_n = old_temp;
         self.loops = old_loop;
-        // Save as a pseudo-function text with a special slot; compile_function
-        // wrapper would add fn header, so store directly.
-        let text = format!("fn __js_main() {{\n{}  return 0.0f;\n}}\n", main_body);
+        // Split top-level main into chunks at safe statement boundaries: a
+        // single compiled function is limited by 16-bit relative jumps, and
+        // the lowered top-level program is far larger than one function.
+        let chunks = split_main_chunks(&main_body, 150);
+        let mut text = String::from("fn __js_main() {\n");
+        for (ci, chunk) in chunks.iter().enumerate() {
+            let cname = format!("__js_main_c{}", ci);
+            self.extra_fns.push(format!(
+                "fn {}() {{\n{}  return 0.0f;\n}}\n",
+                cname, chunk
+            ));
+            text.push_str(&format!("  let __mc{} = {}();\n", ci, cname));
+        }
+        text.push_str("  return 0.0f;\n}\n");
         self.fn_texts.push(text);
         self.fn_arities.push(0);
         Ok(())
@@ -861,7 +977,7 @@ impl Lowerer {
             Stmt::Block(b) => self.lower_stmt_list(b),
             Stmt::If { test, cons, alt } => {
                 let tv = self.lower_expr(test)?;
-                self.open(&format!("if (({}) != 0.0f)", tv));
+                self.open(&format!("if (__js_truth({}) != 0.0f)", tv));
                 self.lower_stmt(cons)?;
                 self.close();
                 if let Some(a) = alt {
@@ -977,8 +1093,8 @@ impl Lowerer {
                         Pattern::Object(ps) => {
                             let t = lw.emit_let(val);
                             for pr in ps {
-                                let k = prop_key_id(&pr.key);
-                                let v = lw.emit_call(&format!("__js_getprop({}, {})", t, flit(k as f64)));
+                                let k = lw.key_expr(&pr.key);
+                                let v = lw.emit_call(&format!("__js_getprop({}, {})", t, k));
                                 bind(lw, &pr.value, &v)?;
                             }
                             Ok(())
@@ -1070,7 +1186,7 @@ impl Lowerer {
             self.close();
         } else if let Some(t) = test {
             let tv = self.lower_expr(t)?;
-            self.open(&format!("if (({}) == 0.0f)", tv));
+            self.open(&format!("if (__js_truth({}) == 0.0f)", tv));
             self.stmt(&format!("{} = 0.0f;", run));
             self.close();
         }
@@ -1091,7 +1207,7 @@ impl Lowerer {
         if let Some(dt) = do_test {
             self.open(&format!("if ({} == 0.0f)", brk));
             let tv = self.lower_expr(dt)?;
-            self.open(&format!("if (({}) == 0.0f)", tv));
+            self.open(&format!("if (__js_truth({}) == 0.0f)", tv));
             self.stmt(&format!("{} = 1.0f;", brk));
             self.close();
             self.close();
@@ -1755,9 +1871,10 @@ impl Lowerer {
                 let rht = self.infer_ht(right);
                 let rv = self.lower_expr(right)?;
                 let rv2 = rv.clone();
+                let skey = self.str_expr(&prop);
                 self.emit_host_vals("host_dom_style_set_property", &desc, line, vec![
                     (sh, Some(HT::H)),
-                    (flit(str_id(&prop) as f64), Some(HT::S)),
+                    (skey, Some(HT::S)),
                     (rv, rht),
                 ])?;
                 return Ok(Some(rv2));
@@ -1913,14 +2030,17 @@ impl Lowerer {
             }
             "pop" => self.emit_call(&format!("__js_arr_pop({})", recv)),
             "slice" => {
-                let end = if ac.len() >= 2 { a1.clone() } else { "1.0e9f".into() };
+                let end = if ac.len() >= 2 { a1.clone() } else { "__js_undef()".into() };
                 self.emit_call(&format!("__js_slice({}, {}, {})", recv, a0, end))
             }
             "splice" => {
                 let del = if ac.len() >= 2 { a1.clone() } else { "0.0f".into() };
                 self.emit_call(&format!("__js_splice({}, {}, {})", recv, a0, del))
             }
-            "join" => self.emit_call(&format!("__js_join({})", recv)),
+            "join" => {
+                let sep = if ac.is_empty() { "__js_undef()".into() } else { a0.clone() };
+                self.emit_call(&format!("__js_join({}, {})", recv, sep))
+            }
             "forEach" => self.emit_call(&format!("__js_arr_for_each({}, {})", recv, a0)),
             "map" => self.emit_call(&format!("__js_arr_map({}, {})", recv, a0)),
             "filter" => self.emit_call(&format!("__js_arr_filter({}, {})", recv, a0)),
@@ -1928,21 +2048,26 @@ impl Lowerer {
             "findIndex" => self.emit_call(&format!("__js_arr_find_index({}, {})", recv, a0)),
             "includes" => self.emit_call(&format!("__js_includes({}, {})", recv, a0)),
             "indexOf" => self.emit_call(&format!("__js_index_of({}, {})", recv, a0)),
-            "trim" | "toLowerCase" | "toUpperCase" | "replace" | "toFixed" | "values" => {
-                // deterministic string boundary model: string ids are immutable
-                recv.clone()
+            "trim" => self.emit_call(&format!("__js_trim({})", recv)),
+            "toLowerCase" => self.emit_call(&format!("__js_lower({})", recv)),
+            "toUpperCase" => self.emit_call(&format!("__js_upper({})", recv)),
+            "replace" => {
+                let b0 = ac.get(1).cloned().unwrap_or_else(|| "__js_undef()".into());
+                self.emit_call(&format!("__js_replace({}, {}, {})", recv, a0, b0))
             }
-            "split" => self.emit_call(&format!("__js_split({})", recv)),
-            "match" => "0.0f".into(),
+            "toFixed" => self.emit_call(&format!("__js_to_fixed({}, {})", recv, a0)),
+            "values" => recv.clone(),
+            "split" => {
+                let sep = if ac.is_empty() { "__js_undef()".into() } else { a0.clone() };
+                self.emit_call(&format!("__js_split({}, {})", recv, sep))
+            }
+            "match" => self.emit_call(&format!("__js_match({}, {})", recv, a0)),
             "test" => self.emit_call(&format!("__js_regex_test({}, {})", recv, a0)),
-            "charCodeAt" => self.emit_call(&format!("__js_char_code_at({})", recv)),
+            "charCodeAt" => self.emit_call(&format!("__js_char_code_at({}, {})", recv, a0)),
             "add" => self.emit_call(&format!("__js_add_val({}, {})", recv, a0)),
             "has" => self.emit_call(&format!("__js_has({}, {})", recv, a0)),
-            "get" => self.emit_call(&format!("__js_getprop({}, {})", recv, a0)),
-            "set" => {
-                let _ = self.emit_call(&format!("__js_setprop({}, {}, {})", recv, a0, a1));
-                recv.clone()
-            }
+            "get" => self.emit_call(&format!("__js_map_get({}, {})", recv, a0)),
+            "set" => self.emit_call(&format!("__js_map_set({}, {}, {})", recv, a0, a1)),
             "delete" => self.emit_call(&format!("__js_delete({}, {})", recv, a0)),
             _ => return Ok(None),
         };
@@ -2042,8 +2167,8 @@ impl Lowerer {
                     let e = match a { CallArg::Item(e) => e, CallArg::Spread(e) => e };
                     av.push(self.lower_expr(e)?);
                 }
-                let key = str_id(&p);
-                let m = self.emit_call(&format!("__js_getprop({}, {})", recv, flit(key as f64)));
+                let key = self.str_expr(&p);
+                let m = self.emit_call(&format!("__js_getprop({}, {})", recv, key));
                 return self.emit_generic_call(&m, &av);
             } else {
                 // computed method
@@ -2080,11 +2205,11 @@ impl Lowerer {
                 let mut call_args = vec!["0.0f".to_string()];
                 let upto = ar.min(6);
                 for i in 0..upto {
-                    call_args.push(av.get(i).cloned().unwrap_or_else(|| "0.0f".into()));
+                    call_args.push(av.get(i).cloned().unwrap_or_else(|| "__js_undef()".into()));
                 }
                 if ar > 6 {
                     for i in 6..ar {
-                        let v = av.get(i).cloned().unwrap_or_else(|| "0.0f".into());
+                        let v = av.get(i).cloned().unwrap_or_else(|| "__js_undef()".into());
                         self.stmt(&format!("__xargs[int({}.0f)] = {};", i - 6, v));
                     }
                 }
@@ -2097,7 +2222,8 @@ impl Lowerer {
                     let mut ac = Vec::new();
                     for a in args { let e = match a { CallArg::Item(e) => e, CallArg::Spread(e) => e }; ac.push(self.lower_expr(e)?); }
                     let a0 = ac.get(0).cloned().unwrap_or_else(|| "0.0f".into());
-                    return Ok(self.emit_call(&format!("__js_parse_int({})", a0)));
+                    let a1 = ac.get(1).cloned().unwrap_or_else(|| "0.0f".into());
+                    return Ok(self.emit_call(&format!("__js_parse_int({}, {})", a0, a1)));
                 }
                 "parseFloat" | "Number" => {
                     let mut ac = Vec::new();
@@ -2108,7 +2234,7 @@ impl Lowerer {
                 "String" => {
                     let mut ac = Vec::new();
                     for a in args { let e = match a { CallArg::Item(e) => e, CallArg::Spread(e) => e }; ac.push(self.lower_expr(e)?); }
-                    return Ok(ac.get(0).cloned().unwrap_or_else(|| str_id("").to_string() + "f"));
+                    return Ok(match ac.get(0).cloned() { Some(v) => self.emit_call(&format!("__js_to_str({})", v)), None => self.str_expr("") });
                 }
                 "Boolean" => {
                     let mut ac = Vec::new();
@@ -2170,15 +2296,38 @@ impl Lowerer {
             }
         };
         match name.as_deref() {
-            Some("Float32Array") | Some("Uint32Array") | Some("Uint16Array") | Some("Uint8Array") | Some("Set") => {
+            Some("Float32Array") | Some("Uint32Array") | Some("Uint16Array") | Some("Uint8Array") => {
+                let kind = match name.as_deref() { Some("Float32Array") => 0, Some("Uint32Array") => 1, Some("Uint16Array") => 2, _ => 3 };
                 let a0 = av.get(0).cloned().unwrap_or_else(|| "0.0f".into());
-                return Ok(self.emit_call(&format!("__js_ta_ctor({})", a0)));
+                return Ok(self.emit_call(&format!("__js_ta_ctor({}, {})", flit(kind as f64), a0)));
             }
-            Some("Map") | Some("Error") | Some("Blob") | Some("FileReader") | Some("AudioContext") | Some("webkitAudioContext") | Some("Ctor") => {
+            Some("Set") => {
+                let h = self.emit_call("__js_set_new()");
+                if let Some(a) = av.get(0) {
+                    let idx = self.temp();
+                    let len = self.temp();
+                    let v = self.temp();
+                    self.stmt(&format!("let {} = 0.0f;", idx));
+                    self.stmt(&format!("let {} = __js_len({});", len, a));
+                    self.open(&format!("while ({} < {})", idx, len));
+                    self.stmt(&format!("let {} = __js_index_get({}, {});", v, a, idx));
+                    self.stmt(&format!("let __sv = __js_add_val({}, {});", h, v));
+                    self.stmt(&format!("{} = {} + 1.0f;", idx, idx));
+                    self.close();
+                }
+                return Ok(h);
+            }
+            Some("Map") => {
+                let h = self.emit_call("__js_map_new()");
+                let _ = &av;
+                return Ok(h);
+            }
+            Some("Error") | Some("Blob") | Some("FileReader") | Some("AudioContext") | Some("webkitAudioContext") | Some("Ctor") => {
                 let h = self.emit_call("__js_obj_new()");
                 if name.as_deref() == Some("Error") {
                     if let Some(a) = av.get(0) {
-                        let _ = self.emit_call(&format!("__js_setprop({}, {}, {})", h, flit(str_id("message") as f64), a));
+                        let k = self.str_expr("message");
+                        let _ = self.emit_call(&format!("__js_setprop({}, {}, {})", h, k, a));
                     }
                 }
                 return Ok(h);
@@ -2190,7 +2339,8 @@ impl Lowerer {
                 let _ = n;
                 let h = self.emit_call("__js_obj_new()");
                 if let Some(a) = av.get(0) {
-                    let _ = self.emit_call(&format!("__js_setprop({}, {}, {})", h, flit(str_id("arg0") as f64), a));
+                    let k = self.str_expr("arg0");
+                    let _ = self.emit_call(&format!("__js_setprop({}, {}, {})", h, k, a));
                 }
                 return Ok(h);
             }
@@ -2215,8 +2365,8 @@ impl Lowerer {
             }
             let ov = self.lower_expr(object)?;
             let p = Self::static_prop_name(property).unwrap_or_default();
-            let key = str_id(&p);
-            let t = self.emit_call(&format!("__js_getprop({}, {})", ov, flit(key as f64)));
+            let key = self.str_expr(&p);
+            let t = self.emit_call(&format!("__js_getprop({}, {})", ov, key));
             return Ok(t);
         }
         let ov = self.lower_expr(object)?;
@@ -2254,7 +2404,7 @@ impl Lowerer {
                     self.emit_let(&iv)
                 } else {
                     let p = Self::static_prop_name(property).unwrap_or_default();
-                    flit(str_id(&p) as f64)
+                    self.str_expr(&p)
                 };
                 Ok(LVal::Member { obj: obj_t, key, computed: *computed })
             }
@@ -2308,30 +2458,20 @@ impl Lowerer {
     }
 
     fn combine_op(&mut self, op: &str, a: &str, b: &str) -> Result<String, String> {
-        let expr = match op {
-            "+" => format!("({} + {})", a, b),
-            "-" => format!("({} - {})", a, b),
-            "*" => format!("({} * {})", a, b),
-            "/" => format!("({} / {})", a, b),
-            "%" => return Ok(self.emit_call(&format!("__js_mod({}, {})", a, b))),
+        let code = match op {
+            "+" => 0, "-" => 1, "*" => 2, "/" => 3, "%" => 4,
+            "<" => 5, "<=" => 6, ">" => 7, ">=" => 8,
+            "==" => 9, "!=" => 10, "===" => 11, "!==" => 12,
+            "&" => 13, "|" => 14, "^" => 15, "<<" => 16, ">>" => 17, ">>>" => 18,
             "**" => return Ok(self.emit_call(&format!("__js_pow({}, {})", a, b))),
-            "&" => return Ok(self.emit_call(&format!("__js_and({}, {})", a, b))),
-            "|" => return Ok(self.emit_call(&format!("__js_or({}, {})", a, b))),
-            "^" => return Ok(self.emit_call(&format!("__js_xor({}, {})", a, b))),
-            "<<" => return Ok(self.emit_call(&format!("__js_shl({}, {})", a, b))),
-            ">>" => return Ok(self.emit_call(&format!("__js_shr({}, {})", a, b))),
-            ">>>" => return Ok(self.emit_call(&format!("__js_ushr({}, {})", a, b))),
-            "==" | "===" => format!("(({} == {}) ? 1.0f : 0.0f)", a, b),
-            "!=" | "!==" => format!("(({} != {}) ? 1.0f : 0.0f)", a, b),
-            "<" => format!("(({} < {}) ? 1.0f : 0.0f)", a, b),
-            "<=" => format!("(({} <= {}) ? 1.0f : 0.0f)", a, b),
-            ">" => format!("(({} > {}) ? 1.0f : 0.0f)", a, b),
-            ">=" => format!("(({} >= {}) ? 1.0f : 0.0f)", a, b),
             "in" => return Ok(self.emit_call(&format!("__js_has({}, {})", b, a))),
-            "instanceof" => return Ok("0.0f".into()),
+            "instanceof" => return Ok("__js_false()".into()),
             other => return Err(format!("front/js-lower: E_JS_LOWER_OP: unsupported binary operator '{}'", other)),
         };
-        Ok(self.emit_let(&expr))
+        if op == "%" {
+            return Ok(self.emit_call(&format!("__js_mod({}, {})", a, b)));
+        }
+        Ok(self.emit_call(&format!("__js_bin({}.0f, {}, {})", code, a, b)))
     }
 
     fn lower_expr(&mut self, e: &Expr) -> Result<String, String> {
@@ -2339,12 +2479,16 @@ impl Lowerer {
             Expr::Ident(name) => self.get_var_for_read(name),
             Expr::Lit(l) => match l {
                 Lit::Num(s) => Ok(flit(parse_num_lit(s)?)),
-                Lit::Str(s) => Ok(flit(str_id(s) as f64)),
-                Lit::Bool(b) => Ok(if *b { "1.0f".into() } else { "0.0f".into() }),
-                Lit::Null => Ok("0.0f".into()),
+                Lit::Str(s) => Ok(self.str_expr(s)),
+                Lit::Bool(b) => Ok(if *b { "__js_true()".into() } else { "__js_false()".into() }),
+                Lit::Null => Ok("__js_null()".into()),
             },
-            Expr::Regex(pat, flags) => Ok(flit(str_id(&format!("/{}/{}", pat, flags)) as f64)),
-            Expr::Template(s) => Ok(flit(str_id(s) as f64)),
+            Expr::Regex(pat, flags) => {
+                let p = self.str_expr(pat);
+                let f = self.str_expr(flags);
+                Ok(self.emit_call(&format!("__js_regex_new({}, {})", p, f)))
+            }
+            Expr::Template(s) => Ok(self.str_expr(s)),
             Expr::This => Ok("0.0f".into()),
             Expr::Array(items) => {
                 let n = items.len().max(1) as f64;
@@ -2381,19 +2525,20 @@ impl Lowerer {
             Expr::Object(props) => {
                 let h = self.emit_call("__js_obj_new()");
                 for pr in props {
-                    let key = prop_key_id(&pr.key);
+                    let key = self.key_expr(&pr.key);
                     let v = if let Some(ex) = &pr.value {
                         self.lower_expr(ex)?
                     } else {
                         // shorthand method? parser always supplies a Function value
                         "0.0f".into()
                     };
-                    let z = self.emit_call(&format!("__js_setprop({}, {}, {})", h, flit(key as f64), v));
+                    let z = self.emit_call(&format!("__js_setprop({}, {}, {})", h, key, v));
                     let _ = z;
                 }
                 Ok(h)
             }
             Expr::Function { name, params, body, .. } => {
+                if !self.in_main { self.fn_stack.last_mut().unwrap().escapes = true; }
                 let id = self.next_fn_id;
                 self.next_fn_id += 1;
                 self.fn_texts.push(String::new());
@@ -2404,6 +2549,7 @@ impl Lowerer {
                 Ok(self.emit_let(&mk))
             }
             Expr::Arrow { params, body, .. } => {
+                if !self.in_main { self.fn_stack.last_mut().unwrap().escapes = true; }
                 let id = self.next_fn_id;
                 self.next_fn_id += 1;
                 self.fn_texts.push(String::new());
@@ -2427,12 +2573,15 @@ impl Lowerer {
                 match op.as_str() {
                     "-" => {
                         let v = self.lower_expr(arg)?;
-                        Ok(format!("(0.0f - ({}))", v))
+                        Ok(self.emit_call(&format!("__js_neg({})", v)))
                     }
-                    "+" => self.lower_expr(arg),
+                    "+" => {
+                        let v = self.lower_expr(arg)?;
+                        Ok(self.emit_call(&format!("__js_to_num({})", v)))
+                    }
                     "!" => {
                         let v = self.lower_expr(arg)?;
-                        let t = self.emit_let(&format!("(({} == 0.0f) ? 1.0f : 0.0f)", v));
+                        let t = self.emit_let(&format!("(__js_truth({}) == 0.0f ? 1.0f : 0.0f)", v));
                         Ok(t)
                     }
                     "~" => {
@@ -2460,9 +2609,10 @@ impl Lowerer {
             }
             Expr::Update { op, prefix, arg } => {
                 let lv = self.lower_lvalue(arg)?;
-                let old = self.lval_get(&lv)?;
-                let delta = if op == "++" { "1.0f" } else { "0.0f - 1.0f" };
-                let newv = self.emit_let(&format!("({} + ({}))", old, delta));
+                let old_raw = self.lval_get(&lv)?;
+                let old = self.emit_let(&old_raw);
+                let code = if op == "++" { 0 } else { 1 };
+                let newv = self.emit_let(&format!("__js_bin({}.0f, {}, 1.0f)", code, old));
                 let stored = self.lval_set(&lv, &newv)?;
                 if *prefix { Ok(stored) } else { Ok(old) }
             }
@@ -2477,13 +2627,13 @@ impl Lowerer {
                 let a = self.lower_expr(left)?;
                 let r = self.emit_let(&a);
                 if op == "&&" {
-                    self.open(&format!("if ({} != 0.0f)", r));
+                    self.open(&format!("if (__js_truth({}) != 0.0f)", r));
                     let b = self.lower_expr(right)?;
                     let bt = self.materialize(&b);
                     self.emit_assign(&r, &bt);
                     self.close();
                 } else {
-                    self.open(&format!("if ({} == 0.0f)", r));
+                    self.open(&format!("if (__js_truth({}) == 0.0f)", r));
                     let b = self.lower_expr(right)?;
                     let bt = self.materialize(&b);
                     self.emit_assign(&r, &bt);
@@ -2496,7 +2646,7 @@ impl Lowerer {
                 let tt = self.emit_let(&t);
                 let r = self.temp();
                 self.stmt(&format!("let {} = 0.0f;", r));
-                self.open(&format!("if ({} != 0.0f)", tt));
+                self.open(&format!("if (__js_truth({}) != 0.0f)", tt));
                 let a = self.lower_expr(cons)?;
                 let at = self.materialize(&a);
                 self.emit_assign(&r, &at);
@@ -2575,12 +2725,12 @@ impl Lowerer {
         let mut text = String::new();
         text.push_str("game { title: \"TURBO RUSH SSA\" width: 320 height: 180 wrap: false }\n");
         text.push_str("global {\n");
-        text.push_str("  arr f32[16384] __mem;\n");
+        text.push_str("  arr f32[12288] __mem;\n");
         text.push_str("  arr f32[64] __dom_ro;\n");
         text.push_str("  arr f32[4096] __dom_state;\n");
         text.push_str("  arr f32[4096] __dom_aux;\n");
         text.push_str("  arr f32[4096] __dom_prog;\n");
-        text.push_str("  arr u32[16384] __ssa_regs;\n");
+        text.push_str("  arr u32[4096] __ssa_regs;\n");
         text.push_str("  arr f32[1024] __globals;\n");
         text.push_str("  arr f32[64] __xargs;\n");
         text.push_str("  arr f32[256] __cset;\n");
@@ -2603,24 +2753,27 @@ impl Lowerer {
             for k in 0..6 {
                 body.push_str(&format!("  __xargs[int({}.0f)] = 0.0f;\n", k));
             }
-            body.push_str("  if (__callee >= 10000000.0f) {\n");
-            body.push_str("    let __b = f32(int(__callee - 10000000.0f));\n");
-            body.push_str("    if (__mem[int(__b)] == 8.0f) {\n");
-            body.push_str("      let __fid = __mem[int(__b + 1.0f)];\n");
-            body.push_str("      let __env = __mem[int(__b + 2.0f)];\n");
+            body.push_str("  let __fid = jsrt(17.0f, __callee, 0.0f, 0.0f, 0.0f, 0.0f);\n");
+            body.push_str("  if (__fid > 0.0f) {\n");
+            body.push_str("    let __env = jsrt(18.0f, __callee, 0.0f, 0.0f, 0.0f, 0.0f);\n");
             for id in 0..fn_count {
                 let ar = self.fn_arities[id];
                 if ar==0 && self.fn_texts[id].starts_with("fn __js_main") { continue; }
                 let mut args = vec!["__env".to_string()];
                 for j in 0..ar.min(6) {
-                    if j < n { args.push(format!("a{}", j)); } else { args.push("0.0f".into()); }
+                    if j < n { args.push(format!("a{}", j)); } else { args.push("__js_undef()".into()); }
                 }
-                body.push_str(&format!("      if (__fid == {}) {{ __ret = __jsf_{}({}); return __ret; }}\n", flit((id + 1) as f64), id, args.join(", ")));
+                body.push_str(&format!("    if (__fid == {}) {{ __ret = __jsf_{}({}); return __ret; }}\n", flit((id + 1) as f64), id, args.join(", ")));
             }
-            body.push_str("    }\n");
             body.push_str("  }\n");
+            for j in 0..n {
+                body.push_str(&format!("  let __pa{} = jsrt(20.0f, a{}, 0.0f, 0.0f, 0.0f, 0.0f);\n", j, j));
+            }
+            body.push_str("  let __pt = jsrt(209.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);\n");
+            body.push_str(&format!("  let __rv = jsrt(19.0f, __callee, __pt, {}.0f, 0.0f, 0.0f);\n", n));
+            body.push_str(&format!("  let __pd = jsrt(21.0f, {}.0f, 0.0f, 0.0f, 0.0f, 0.0f);\n", n));
             body.push_str("  __host_seq = __host_seq + 1.0f;\n");
-            body.push_str("  return 0.0f;\n");
+            body.push_str("  return __rv;\n");
             text.push_str(&format!("fn __js_call{}({}) {{\n{}}}\n", n, sig, body));
         }
         for ft in &self.fn_texts {
@@ -2631,7 +2784,47 @@ impl Lowerer {
             text.push_str(ft);
             text.push('\n');
         }
-        text.push_str("fn init() { let __boot = __js_main(); }\nfn update() { let __u = 0.0f; }\nfn draw() { let __d = 0.0f; }\n");
+        // string literal table registration functions (chunked by calls)
+        let mut calls: Vec<String> = Vec::new();
+        for (id, lit) in self.str_lits.clone() {
+            let bytes = lit.as_bytes();
+            if bytes.is_empty() {
+                let idx = calls.len();
+                calls.push(format!("  let __sr{} = jsrt(197.0f, {}.0f, 0.0f, 0.0f, 0.0f, 0.0f);\n", idx, id));
+                continue;
+            }
+            let mut ci: u32 = 0;
+            for ch in bytes.chunks(6) {
+                let valid = ch.len() as u32;
+                let mut p1: u32 = 0;
+                let mut p2: u32 = 0;
+                for (k, b) in ch.iter().enumerate() {
+                    if k < 3 { p1 |= (*b as u32) << (k * 8); } else { p2 |= (*b as u32) << ((k - 3) * 8); }
+                }
+                let j = ci * 8 + valid;
+                let idx = calls.len();
+                calls.push(format!("  let __sr{} = jsrt(197.0f, {}.0f, {}.0f, {}.0f, {}.0f, 0.0f);\n", idx, id, j, p1, p2));
+                ci += 1;
+            }
+        }
+        let mut reg_names: Vec<String> = Vec::new();
+        for (ki, chunk) in calls.chunks(300).enumerate() {
+            let name = format!("__js_strreg_{}", ki);
+            reg_names.push(name.clone());
+            let mut body = String::new();
+            for c in chunk { body.push_str(c); }
+            body.push_str("  return 0.0f;\n");
+            text.push_str(&format!("fn {}() {{\n{}}}\n", name, body));
+        }
+        text.push_str("fn __js_str_init() {\n");
+        for (ki, name) in reg_names.iter().enumerate() {
+            text.push_str(&format!("  let __s{} = {}();\n", ki, name));
+        }
+        text.push_str("  return 0.0f;\n}\n");
+        text.push_str(&self.dom_init_text());
+        text.push_str("fn init() { let __si = __js_str_init(); let __di = __js_dom_init(); let __boot = __js_main(); }\n");
+        text.push_str("fn update() {\n  let __fb = jsrt(42.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);\n  let __more = 1.0f;\n  while (__more != 0.0f) {\n    let __pr = jsrt(44.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);\n    if (__pr != 0.0f) {\n      let __cb = jsrt(45.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);\n      let __th = jsrt(46.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);\n      let __ac = jsrt(47.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);\n      let __rr = __js_call_rt(__cb, __ac);\n      let __dr = jsrt(21.0f, __ac, 0.0f, 0.0f, 0.0f, 0.0f);\n    } else { __more = 0.0f; }\n  }\n  let __fe = jsrt(43.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);\n}\n");
+        text.push_str("fn draw() { let __d = 0.0f; }\n");
         Ok(text)
     }
 }
@@ -2647,693 +2840,170 @@ enum LVal {
 // ============================================================================
 
 const RUNTIME: &str = r#"
-fn __js_alloc(n: f32) {
-  let h = __heap;
-  let e = h + n;
-  if (e > 16000.0f) { return 0.0f; }
-  __heap = e;
-  return h + 10000000.0f;
+fn __js_str(id: f32) { return jsrt(198.0f, id, 0.0f, 0.0f, 0.0f, 0.0f); }
+fn __js_true() { return jsrt(206.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f); }
+fn __js_false() { return jsrt(207.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f); }
+fn __js_null() { return jsrt(208.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f); }
+fn __js_undef() { return jsrt(209.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f); }
+fn __js_truth(v: f32) { return jsrt(2.0f, v, 0.0f, 0.0f, 0.0f, 0.0f); }
+fn __js_bool(v: f32) {
+  let t = jsrt(2.0f, v, 0.0f, 0.0f, 0.0f, 0.0f);
+  if (t != 0.0f) { return jsrt(206.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f); }
+  return jsrt(207.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
 }
-fn __js_env_new(parent: f32, n: f32) {
-  let h = __js_alloc(n + 2.0f);
-  if (h < 10000000.0f) { return 0.0f; }
-  let b = f32(int(h - 10000000.0f));
-  __mem[int(b)] = 32.0f;
-  __mem[int(b + 1.0f)] = parent;
-  return h;
+fn __js_typeof(v: f32) { return jsrt(252.0f, v, 0.0f, 0.0f, 0.0f, 0.0f); }
+fn __js_to_num(v: f32) { return jsrt(212.0f, v, 0.0f, 0.0f, 0.0f, 0.0f); }
+fn __js_to_str(v: f32) { return jsrt(204.0f, v, 0.0f, 0.0f, 0.0f, 0.0f); }
+fn __js_bin(op: f32, a: f32, b: f32) { return jsrt(0.0f, op, a, b, 0.0f, 0.0f); }
+fn __js_neg(v: f32) { return jsrt(1.0f, 0.0f, v, 0.0f, 0.0f, 0.0f); }
+fn __js_bitnot(v: f32) { return jsrt(1.0f, 3.0f, v, 0.0f, 0.0f, 0.0f); }
+fn __js_and(a: f32, b: f32) { return jsrt(0.0f, 13.0f, a, b, 0.0f, 0.0f); }
+fn __js_or(a: f32, b: f32) { return jsrt(0.0f, 14.0f, a, b, 0.0f, 0.0f); }
+fn __js_xor(a: f32, b: f32) { return jsrt(0.0f, 15.0f, a, b, 0.0f, 0.0f); }
+fn __js_shl(a: f32, b: f32) { return jsrt(0.0f, 16.0f, a, b, 0.0f, 0.0f); }
+fn __js_shr(a: f32, b: f32) { return jsrt(0.0f, 17.0f, a, b, 0.0f, 0.0f); }
+fn __js_ushr(a: f32, b: f32) { return jsrt(0.0f, 18.0f, a, b, 0.0f, 0.0f); }
+fn __js_mod(a: f32, b: f32) {
+  return a - f32(int(a / b)) * b;
 }
-fn __js_env_get(frame: f32, up: f32, slot: f32) {
-  let f = frame;
-  let i = 0.0f;
-  while (i < up) {
-    if (f < 10000000.0f) { return 0.0f; }
-    let b = f32(int(f - 10000000.0f));
-    f = __mem[int(b + 1.0f)];
-    i = i + 1.0f;
-  }
-  if (f < 10000000.0f) { return 0.0f; }
-  let bb = f32(int(f - 10000000.0f));
-  return __mem[int(bb + 2.0f + slot)];
-}
+fn __js_floor(x: f32) { return jsrt(39.0f, 1.0f, x, 0.0f, 0.0f, 0.0f); }
+fn __js_ceil(x: f32) { return jsrt(39.0f, 2.0f, x, 0.0f, 0.0f, 0.0f); }
+fn __js_round(x: f32) { return jsrt(39.0f, 3.0f, x, 0.0f, 0.0f, 0.0f); }
+fn __js_sign(x: f32) { return jsrt(39.0f, 15.0f, x, 0.0f, 0.0f, 0.0f); }
+fn __js_tan(x: f32) { return jsrt(39.0f, 8.0f, x, 0.0f, 0.0f, 0.0f); }
+fn __js_exp(x: f32) { return jsrt(39.0f, 11.0f, x, 0.0f, 0.0f, 0.0f); }
+fn __js_log(x: f32) { return jsrt(39.0f, 12.0f, x, 0.0f, 0.0f, 0.0f); }
+fn __js_pow(a: f32, b: f32) { return jsrt(39.0f, 13.0f, a, b, 0.0f, 0.0f); }
+fn __js_atan2(a: f32, b: f32) { return jsrt(39.0f, 14.0f, a, b, 0.0f, 0.0f); }
+fn __js_hypot(a: f32, b: f32) { return jsrt(39.0f, 10.0f, a, b, 0.0f, 0.0f); }
+fn __js_rand() { return jsrt(40.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f); }
+fn __js_env_new(parent: f32, n: f32) { return jsrt(199.0f, parent, n, 0.0f, 0.0f, 0.0f); }
+fn __js_env_acquire(parent: f32, n: f32) { return jsrt(265.0f, parent, n, 0.0f, 0.0f, 0.0f); }
+fn __js_env_ret(frame: f32, v: f32) { let z = jsrt(266.0f, frame, 0.0f, 0.0f, 0.0f, 0.0f); return v; }
+fn __js_env_get(frame: f32, up: f32, slot: f32) { return jsrt(200.0f, frame, up, slot, 0.0f, 0.0f); }
 fn __js_env_set(frame: f32, up: f32, slot: f32, v: f32) {
-  let f = frame;
-  let i = 0.0f;
-  while (i < up) {
-    if (f < 10000000.0f) { return v; }
-    let b = f32(int(f - 10000000.0f));
-    f = __mem[int(b + 1.0f)];
-    i = i + 1.0f;
-  }
-  if (f < 10000000.0f) { return v; }
-  let bb = f32(int(f - 10000000.0f));
-  __mem[int(bb + 2.0f + slot)] = v;
+  let z = jsrt(201.0f, frame, up, slot, v, 0.0f);
   return v;
 }
-fn __js_arr_new(cap: f32) {
-  let c = cap;
-  if (c < 1.0f) { c = 1.0f; }
-  let h = __js_alloc(4.0f);
-  if (h < 10000000.0f) { return 0.0f; }
-  let d = __js_alloc(c);
-  if (d < 10000000.0f) { return 0.0f; }
-  let b = f32(int(h - 10000000.0f));
-  __mem[int(b)] = 2.0f;
-  __mem[int(b + 1.0f)] = 0.0f;
-  __mem[int(b + 2.0f)] = c;
-  __mem[int(b + 3.0f)] = d - 10000000.0f;
-  return h;
-}
-fn __js_arr_zeros(n: f32) {
-  let m = n;
-  if (m < 0.0f) { m = 0.0f; }
-  let h = __js_arr_new(m);
-  let b = f32(int(h - 10000000.0f));
-  __mem[int(b + 1.0f)] = m;
-  return h;
-}
-fn __js_obj_new() {
-  let h = __js_alloc(4.0f);
-  if (h < 10000000.0f) { return 0.0f; }
-  let d = __js_alloc(8.0f);
-  if (d < 10000000.0f) { return 0.0f; }
-  let b = f32(int(h - 10000000.0f));
-  __mem[int(b)] = 4.0f;
-  __mem[int(b + 1.0f)] = 0.0f;
-  __mem[int(b + 2.0f)] = 4.0f;
-  __mem[int(b + 3.0f)] = d - 10000000.0f;
-  return h;
-}
-fn __js_arr_push(h: f32, v: f32) {
-  if (h < 10000000.0f) { return v; }
-  let b = f32(int(h - 10000000.0f));
-  if (__mem[int(b)] != 2.0f) { return v; }
-  let n = __mem[int(b + 1.0f)];
-  let cap = __mem[int(b + 2.0f)];
-  let p = __mem[int(b + 3.0f)];
-  if (n >= cap) {
-    let nc = cap * 2.0f + 8.0f;
-    let nd = __js_alloc(nc);
-    if (nd < 10000000.0f) { return v; }
-    let np = nd - 10000000.0f;
-    let i = 0.0f;
-    while (i < n) {
-      __mem[int(np + i)] = __mem[int(p + i)];
-      i = i + 1.0f;
-    }
-    __mem[int(b + 2.0f)] = nc;
-    __mem[int(b + 3.0f)] = np;
-    p = np;
-  }
-  __mem[int(p + n)] = v;
-  __mem[int(b + 1.0f)] = n + 1.0f;
-  return n + 1.0f;
-}
-fn __js_arr_pop(h: f32) {
-  if (h < 10000000.0f) { return 0.0f; }
-  let b = f32(int(h - 10000000.0f));
-  if (__mem[int(b)] != 2.0f) { return 0.0f; }
-  let n = __mem[int(b + 1.0f)];
-  if (n <= 0.0f) { return 0.0f; }
-  let p = __mem[int(b + 3.0f)];
-  let v = __mem[int(p + n - 1.0f)];
-  __mem[int(b + 1.0f)] = n - 1.0f;
-  return v;
-}
-fn __js_arr_get(h: f32, idx: f32) {
-  if (h < 10000000.0f) { return 0.0f; }
-  let b = f32(int(h - 10000000.0f));
-  if (__mem[int(b)] != 2.0f) { return 0.0f; }
-  let n = __mem[int(b + 1.0f)];
-  if (idx < 0.0f) { return 0.0f; }
-  if (idx >= n) { return 0.0f; }
-  return __mem[int(__mem[int(b + 3.0f)] + idx)];
-}
-fn __js_len(obj: f32) {
-  if (obj < 10000000.0f) { return 0.0f; }
-  let b = f32(int(obj - 10000000.0f));
-  let k = __mem[int(b)];
-  if (k == 2.0f) { return __mem[int(b + 1.0f)]; }
-  if (k == 4.0f) { return __mem[int(b + 1.0f)]; }
-  if (k == 8.0f) { return __mem[int(b + 3.0f)]; }
-  return 0.0f;
-}
-fn __js_getprop(obj: f32, key: f32) {
-  if (obj < 10000000.0f) { return 0.0f; }
-  let b = f32(int(obj - 10000000.0f));
-  let k = __mem[int(b)];
-  if (k == 4.0f) {
-    let n = __mem[int(b + 1.0f)];
-    let p = __mem[int(b + 3.0f)];
-    let i = 0.0f;
-    while (i < n) {
-      if (__mem[int(p + i * 2.0f)] == key) {
-        return __mem[int(p + i * 2.0f + 1.0f)];
-      }
-      i = i + 1.0f;
-    }
-    return 0.0f;
-  }
-  if (k == 2.0f) {
-    if (key == @KEY_LEN@) { return __mem[int(b + 1.0f)]; }
-    return 0.0f;
-  }
-  if (k == 8.0f) {
-    if (key == @KEY_LEN@) { return __mem[int(b + 3.0f)]; }
-    return 0.0f;
-  }
-  return 0.0f;
-}
+fn __js_arr_new(cap: f32) { return jsrt(8.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f); }
+fn __js_obj_new() { return jsrt(7.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f); }
+fn __js_set_new() { return jsrt(11.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f); }
+fn __js_map_new() { return jsrt(12.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f); }
+fn __js_arr_push(arr: f32, v: f32) { return jsrt(9.0f, arr, v, 0.0f, 0.0f, 0.0f); }
+fn __js_arr_pop(arr: f32) { return jsrt(238.0f, arr, 0.0f, 0.0f, 0.0f, 0.0f); }
+fn __js_ta_ctor(kind: f32, arg: f32) { return jsrt(205.0f, kind, arg, 0.0f, 0.0f, 0.0f); }
+fn __js_make_closure(fid: f32, env: f32, arity: f32) { return jsrt(13.0f, fid, env, 0.0f, 0.0f, 0.0f); }
+fn __js_getprop(obj: f32, key: f32) { return jsrt(202.0f, obj, key, 0.0f, 0.0f, 0.0f); }
+fn __js_global_get(key: f32) { return jsrt(264.0f, key, 0.0f, 0.0f, 0.0f, 0.0f); }
 fn __js_setprop(obj: f32, key: f32, val: f32) {
-  if (obj < 10000000.0f) {
-    __host_seq = __host_seq + 1.0f;
-    return val;
-  }
-  let b = f32(int(obj - 10000000.0f));
-  if (__mem[int(b)] != 4.0f) {
-    __host_seq = __host_seq + 1.0f;
-    return val;
-  }
-  let n = __mem[int(b + 1.0f)];
-  let cap = __mem[int(b + 2.0f)];
-  let p = __mem[int(b + 3.0f)];
-  let i = 0.0f;
-  while (i < n) {
-    if (__mem[int(p + i * 2.0f)] == key) {
-      __mem[int(p + i * 2.0f + 1.0f)] = val;
-      return val;
-    }
-    i = i + 1.0f;
-  }
-  if (n >= cap) {
-    let nc = cap * 2.0f + 4.0f;
-    let nd = __js_alloc(nc * 2.0f);
-    if (nd < 10000000.0f) { return val; }
-    let np = nd - 10000000.0f;
-    let j = 0.0f;
-    while (j < n) {
-      __mem[int(np + j * 2.0f)] = __mem[int(p + j * 2.0f)];
-      __mem[int(np + j * 2.0f + 1.0f)] = __mem[int(p + j * 2.0f + 1.0f)];
-      j = j + 1.0f;
-    }
-    __mem[int(b + 2.0f)] = nc;
-    __mem[int(b + 3.0f)] = np;
-    p = np;
-  }
-  __mem[int(p + n * 2.0f)] = key;
-  __mem[int(p + n * 2.0f + 1.0f)] = val;
-  __mem[int(b + 1.0f)] = n + 1.0f;
+  let z = jsrt(203.0f, obj, key, val, 0.0f, 0.0f);
   return val;
 }
-fn __js_index_get(obj: f32, idx: f32) {
-  if (obj < 10000000.0f) { return 0.0f; }
-  let b = f32(int(obj - 10000000.0f));
-  if (__mem[int(b)] == 2.0f) { return __js_arr_get(obj, idx); }
-  if (__mem[int(b)] == 4.0f) { return __js_getprop(obj, idx); }
-  return 0.0f;
+fn __js_index_get(obj: f32, idx: f32) { return jsrt(5.0f, obj, idx, 0.0f, 0.0f, 0.0f); }
+fn __js_index_set(obj: f32, idx: f32, val: f32) {
+  let z = jsrt(6.0f, obj, idx, val, 0.0f, 0.0f);
+  return val;
 }
-fn __js_index_set(obj: f32, idx: f32, v: f32) {
-  if (obj < 10000000.0f) { return v; }
-  let b = f32(int(obj - 10000000.0f));
-  if (__mem[int(b)] == 2.0f) {
-    if (idx < 0.0f) { return v; }
-    let n = __mem[int(b + 1.0f)];
-    let k = n;
-    while (k <= idx) {
-      let z = __js_arr_push(obj, 0.0f);
-      k = k + 1.0f;
-    }
-    __mem[int(__mem[int(b + 3.0f)] + idx)] = v;
-    return v;
-  }
-  if (__mem[int(b)] == 4.0f) { return __js_setprop(obj, idx, v); }
-  return v;
-}
-fn __js_has(recv: f32, key: f32) {
-  if (recv < 10000000.0f) { return 0.0f; }
-  let b = f32(int(recv - 10000000.0f));
-  let k = __mem[int(b)];
-  if (k == 2.0f) {
-    let n = __mem[int(b + 1.0f)];
-    let p = __mem[int(b + 3.0f)];
-    let i = 0.0f;
-    while (i < n) {
-      if (__mem[int(p + i)] == key) { return 1.0f; }
-      i = i + 1.0f;
-    }
-    return 0.0f;
-  }
-  if (k == 4.0f) {
-    let n = __mem[int(b + 1.0f)];
-    let p = __mem[int(b + 3.0f)];
-    let i = 0.0f;
-    while (i < n) {
-      if (__mem[int(p + i * 2.0f)] == key) { return 1.0f; }
-      i = i + 1.0f;
-    }
-    return 0.0f;
-  }
-  return 0.0f;
-}
-fn __js_add_val(recv: f32, v: f32) {
-  if (recv >= 10000000.0f) {
-    let b = f32(int(recv - 10000000.0f));
-    if (__mem[int(b)] == 2.0f) {
-      let n = __mem[int(b + 1.0f)];
-      let p = __mem[int(b + 3.0f)];
-      let i = 0.0f;
-      while (i < n) {
-        if (__mem[int(p + i)] == v) { return recv; }
-        i = i + 1.0f;
-      }
-      let z = __js_arr_push(recv, v);
-      return recv;
-    }
-  }
-  __host_seq = __host_seq + 1.0f;
-  return recv;
-}
-fn __js_delete(recv: f32, key: f32) {
-  if (recv < 10000000.0f) { return 0.0f; }
-  let b = f32(int(recv - 10000000.0f));
-  if (__mem[int(b)] == 2.0f) {
-    let n = __mem[int(b + 1.0f)];
-    let p = __mem[int(b + 3.0f)];
-    let i = 0.0f;
-    while (i < n) {
-      if (__mem[int(p + i)] == key) {
-        let j = i;
-        while (j + 1.0f < n) {
-          __mem[int(p + j)] = __mem[int(p + j + 1.0f)];
-          j = j + 1.0f;
-        }
-        __mem[int(b + 1.0f)] = n - 1.0f;
-        return 1.0f;
-      }
-      i = i + 1.0f;
-    }
-    return 0.0f;
-  }
-  if (__mem[int(b)] == 4.0f) {
-    let n = __mem[int(b + 1.0f)];
-    let p = __mem[int(b + 3.0f)];
-    let i = 0.0f;
-    while (i < n) {
-      if (__mem[int(p + i * 2.0f)] == key) {
-        __mem[int(p + i * 2.0f + 1.0f)] = 0.0f;
-        return 1.0f;
-      }
-      i = i + 1.0f;
-    }
-    return 0.0f;
-  }
-  return 0.0f;
-}
-fn __js_slice(recv: f32, start: f32, end: f32) {
-  if (recv < 10000000.0f) { return recv; }
-  let b = f32(int(recv - 10000000.0f));
-  if (__mem[int(b)] != 2.0f) { return 0.0f; }
-  let n = __mem[int(b + 1.0f)];
-  let p = __mem[int(b + 3.0f)];
-  let s = start;
-  if (s < 0.0f) { s = n + s; }
-  if (s < 0.0f) { s = 0.0f; }
-  let e = end;
-  if (e > n) { e = n; }
-  if (e < s) { e = s; }
-  let out = __js_arr_new(e - s + 1.0f);
-  let i = s;
-  while (i < e) {
-    let z = __js_arr_push(out, __mem[int(p + i)]);
-    i = i + 1.0f;
-  }
-  return out;
-}
-fn __js_splice(arr: f32, start: f32, del: f32) {
-  if (arr < 10000000.0f) { return 0.0f; }
-  let b = f32(int(arr - 10000000.0f));
-  if (__mem[int(b)] != 2.0f) { return 0.0f; }
-  let n = __mem[int(b + 1.0f)];
-  let p = __mem[int(b + 3.0f)];
-  let s = start;
-  if (s < 0.0f) { s = n + s; }
-  if (s < 0.0f) { s = 0.0f; }
-  let d = del;
-  if (d < 0.0f) { d = 0.0f; }
-  let end = s + d;
-  if (end > n) { end = n; }
-  let j = s;
-  while (j + d < n) {
-    __mem[int(p + j)] = __mem[int(p + j + d)];
-    j = j + 1.0f;
-  }
-  __mem[int(b + 1.0f)] = n - d;
-  return 0.0f;
-}
-fn __js_join(arr: f32) {
-  let n = __js_len(arr);
-  let s = 0.0f;
-  let i = 0.0f;
-  while (i < n) {
-    s = s * 31.0f + __js_arr_get(arr, i);
-    i = i + 1.0f;
-  }
-  return s;
-}
+fn __js_len(v: f32) { return jsrt(35.0f, v, 0.0f, 0.0f, 0.0f, 0.0f); }
+fn __js_slice(recv: f32, a: f32, b: f32) { return jsrt(230.0f, recv, a, b, 0.0f, 0.0f); }
+fn __js_splice(recv: f32, a: f32, b: f32) { return jsrt(239.0f, recv, a, b, 0.0f, 0.0f); }
+fn __js_join(recv: f32, sep: f32) { return jsrt(236.0f, recv, sep, 0.0f, 0.0f, 0.0f); }
+fn __js_split(recv: f32, sep: f32) { return jsrt(233.0f, recv, sep, 0.0f, 0.0f, 0.0f); }
+fn __js_replace(recv: f32, a: f32, b: f32) { return jsrt(229.0f, recv, a, b, 0.0f, 0.0f); }
+fn __js_match(recv: f32, re: f32) { return jsrt(234.0f, recv, re, 0.0f, 0.0f, 0.0f); }
+fn __js_char_code_at(recv: f32, idx: f32) { return jsrt(235.0f, recv, idx, 0.0f, 0.0f, 0.0f); }
+fn __js_regex_test(recv: f32, v: f32) { return jsrt(224.0f, recv, v, 0.0f, 0.0f, 0.0f); }
+fn __js_includes(recv: f32, v: f32) { return jsrt(231.0f, recv, v, 0.0f, 0.0f, 0.0f); }
+fn __js_index_of(recv: f32, v: f32) { return jsrt(232.0f, recv, v, 0.0f, 0.0f, 0.0f); }
+fn __js_trim(recv: f32) { return jsrt(226.0f, recv, 0.0f, 0.0f, 0.0f, 0.0f); }
+fn __js_lower(recv: f32) { return jsrt(227.0f, recv, 0.0f, 0.0f, 0.0f, 0.0f); }
+fn __js_upper(recv: f32) { return jsrt(228.0f, recv, 0.0f, 0.0f, 0.0f, 0.0f); }
+fn __js_to_fixed(recv: f32, d: f32) { return jsrt(248.0f, recv, d, 0.0f, 0.0f, 0.0f); }
+fn __js_add_val(recv: f32, v: f32) { return jsrt(240.0f, recv, v, 0.0f, 0.0f, 0.0f); }
+fn __js_has(recv: f32, key: f32) { return jsrt(256.0f, recv, key, 0.0f, 0.0f, 0.0f); }
+fn __js_map_get(recv: f32, key: f32) { return jsrt(257.0f, recv, key, 0.0f, 0.0f, 0.0f); }
+fn __js_map_set(recv: f32, key: f32, v: f32) { return jsrt(242.0f, recv, key, v, 0.0f, 0.0f); }
+fn __js_delete(recv: f32, key: f32) { return jsrt(245.0f, recv, key, 0.0f, 0.0f, 0.0f); }
+fn __js_arr_from(v: f32) { return jsrt(222.0f, v, 0.0f, 0.0f, 0.0f, 0.0f); }
+fn __js_assign(dst: f32, src: f32) { return jsrt(221.0f, dst, src, 0.0f, 0.0f, 0.0f); }
+fn __js_is_array(v: f32) { return jsrt(211.0f, v, 0.0f, 0.0f, 0.0f, 0.0f); }
+fn __js_is_nan(v: f32) { return jsrt(215.0f, v, 0.0f, 0.0f, 0.0f, 0.0f); }
+fn __js_is_finite(v: f32) { return jsrt(216.0f, v, 0.0f, 0.0f, 0.0f, 0.0f); }
+fn __js_parse_int(v: f32, r: f32) { return jsrt(217.0f, v, r, 0.0f, 0.0f, 0.0f); }
+fn __js_from_char_code(c: f32) { return jsrt(218.0f, c, 0.0f, 0.0f, 0.0f, 0.0f); }
+fn __js_json_parse(v: f32) { return jsrt(219.0f, v, 0.0f, 0.0f, 0.0f, 0.0f); }
+fn __js_json_stringify(v: f32) { return jsrt(220.0f, v, 0.0f, 0.0f, 0.0f, 0.0f); }
+fn __js_regex_new(pat: f32, flags: f32) { return jsrt(223.0f, pat, flags, 0.0f, 0.0f, 0.0f); }
+fn __js_throw(v: f32) { return 0.0f; }
 fn __js_arr_for_each(arr: f32, fn: f32) {
-  let n = __js_len(arr);
+  let n = jsrt(35.0f, arr, 0.0f, 0.0f, 0.0f, 0.0f);
   let i = 0.0f;
   while (i < n) {
-    let v = __js_arr_get(arr, i);
-    let r = __js_call2(fn, v, i);
+    let v = jsrt(5.0f, arr, i, 0.0f, 0.0f, 0.0f);
+    let r = __js_call3(fn, v, i, arr);
     i = i + 1.0f;
   }
   return 0.0f;
 }
 fn __js_arr_map(arr: f32, fn: f32) {
-  let n = __js_len(arr);
-  let out = __js_arr_new(n + 1.0f);
+  let out = __js_arr_new(1.0f);
+  let n = jsrt(35.0f, arr, 0.0f, 0.0f, 0.0f, 0.0f);
   let i = 0.0f;
   while (i < n) {
-    let v = __js_arr_get(arr, i);
-    let r = __js_call2(fn, v, i);
+    let v = jsrt(5.0f, arr, i, 0.0f, 0.0f, 0.0f);
+    let r = __js_call3(fn, v, i, arr);
     let z = __js_arr_push(out, r);
     i = i + 1.0f;
   }
   return out;
 }
 fn __js_arr_filter(arr: f32, fn: f32) {
-  let n = __js_len(arr);
-  let out = __js_arr_new(n + 1.0f);
+  let out = __js_arr_new(1.0f);
+  let n = jsrt(35.0f, arr, 0.0f, 0.0f, 0.0f, 0.0f);
   let i = 0.0f;
   while (i < n) {
-    let v = __js_arr_get(arr, i);
-    let r = __js_call2(fn, v, i);
-    if (r != 0.0f) { let z = __js_arr_push(out, v); }
+    let v = jsrt(5.0f, arr, i, 0.0f, 0.0f, 0.0f);
+    let r = __js_call3(fn, v, i, arr);
+    let tr = jsrt(2.0f, r, 0.0f, 0.0f, 0.0f, 0.0f);
+    if (tr != 0.0f) {
+      let z = __js_arr_push(out, v);
+    }
     i = i + 1.0f;
   }
   return out;
 }
 fn __js_arr_some(arr: f32, fn: f32) {
-  let n = __js_len(arr);
+  let n = jsrt(35.0f, arr, 0.0f, 0.0f, 0.0f, 0.0f);
   let i = 0.0f;
   while (i < n) {
-    let v = __js_arr_get(arr, i);
-    let r = __js_call2(fn, v, i);
-    if (r != 0.0f) { return 1.0f; }
+    let v = jsrt(5.0f, arr, i, 0.0f, 0.0f, 0.0f);
+    let r = __js_call3(fn, v, i, arr);
+    let tr = jsrt(2.0f, r, 0.0f, 0.0f, 0.0f, 0.0f);
+    if (tr != 0.0f) { return jsrt(206.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f); }
     i = i + 1.0f;
   }
-  return 0.0f;
+  return jsrt(207.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
 }
 fn __js_arr_find_index(arr: f32, fn: f32) {
-  let n = __js_len(arr);
+  let n = jsrt(35.0f, arr, 0.0f, 0.0f, 0.0f, 0.0f);
   let i = 0.0f;
   while (i < n) {
-    let v = __js_arr_get(arr, i);
-    let r = __js_call2(fn, v, i);
-    if (r != 0.0f) { return i; }
+    let v = jsrt(5.0f, arr, i, 0.0f, 0.0f, 0.0f);
+    let r = __js_call3(fn, v, i, arr);
+    let tr = jsrt(2.0f, r, 0.0f, 0.0f, 0.0f, 0.0f);
+    if (tr != 0.0f) { return i; }
     i = i + 1.0f;
   }
   return 0.0f - 1.0f;
 }
-fn __js_includes(recv: f32, v: f32) {
-  if (recv >= 10000000.0f) { return __js_has(recv, v); }
-  if (recv == v) { return 1.0f; }
-  return 0.0f;
-}
-fn __js_index_of(recv: f32, v: f32) {
-  if (recv < 10000000.0f) {
-    if (recv == v) { return 0.0f; }
-    return 0.0f - 1.0f;
-  }
-  let b = f32(int(recv - 10000000.0f));
-  if (__mem[int(b)] == 2.0f) {
-    let n = __mem[int(b + 1.0f)];
-    let p = __mem[int(b + 3.0f)];
-    let i = 0.0f;
-    while (i < n) {
-      if (__mem[int(p + i)] == v) { return i; }
-      i = i + 1.0f;
-    }
-  }
-  return 0.0f - 1.0f;
-}
-fn __js_split(recv: f32) {
-  let out = __js_arr_new(2.0f);
-  let z = __js_arr_push(out, recv);
-  return out;
-}
-fn __js_regex_test(recv: f32, arg: f32) {
-  let x = recv * 31.0f + arg;
-  if (x >= 0.0f) { return 1.0f; }
-  return 0.0f;
-}
-fn __js_char_code_at(recv: f32) {
-  let m = recv - f32(int(recv / 65536.0f)) * 65536.0f;
-  return m;
-}
-fn __js_ta_ctor(arg: f32) {
-  if (arg >= 10000000.0f) {
-    let b = f32(int(arg - 10000000.0f));
-    if (__mem[int(b)] == 2.0f) {
-      let n = __mem[int(b + 1.0f)];
-      let out = __js_arr_new(n + 1.0f);
-      let i = 0.0f;
-      while (i < n) {
-        let z = __js_arr_push(out, __js_arr_get(arg, i));
-        i = i + 1.0f;
-      }
-      return out;
-    }
-  }
-  if (arg > 0.0f) {
-    return __js_arr_zeros(f32(int(arg)));
-  }
-  return __js_arr_new(1.0f);
-}
-fn __js_make_closure(fid: f32, env: f32, arity: f32) {
-  let h = __js_alloc(4.0f);
-  if (h < 10000000.0f) { return 0.0f; }
-  let b = f32(int(h - 10000000.0f));
-  __mem[int(b)] = 8.0f;
-  __mem[int(b + 1.0f)] = fid;
-  __mem[int(b + 2.0f)] = env;
-  __mem[int(b + 3.0f)] = arity;
-  return h;
-}
-fn __js_throw(v: f32) {
-  __host_seq = __host_seq + 1.0f;
-  return v;
-}
-fn __js_rand() {
-  let rx = __rng_state * 1664525.0f + 1013904223.0f;
-  let s = rx - f32(int(rx / 4294967296.0f)) * 4294967296.0f;
-  __rng_state = s;
-  return s / 4294967296.0f;
-}
-fn __js_typeof(v: f32) {
-  if (v >= 10000000.0f) { return 101.0f; }
-  return 102.0f;
-}
-fn __js_bool(v: f32) {
-  if (v != 0.0f) { return 1.0f; }
-  return 0.0f;
-}
-fn __js_is_nan(v: f32) {
-  if (v != v) { return 1.0f; }
-  return 0.0f;
-}
-fn __js_is_finite(v: f32) {
-  if (v != v) { return 0.0f; }
-  let a = fabs(v);
-  if (a > 1.0e30f) { return 0.0f; }
-  return 1.0f;
-}
-fn __js_parse_int(v: f32) {
-  return f32(int(v));
-}
-fn __js_mod(a: f32, b: f32) {
-  if (b == 0.0f) { return 0.0f; }
-  return a - f32(int(a / b)) * b;
-}
-fn __js_floor(x: f32) {
-  let i = int(x);
-  if (f32(i) > x) { i = i - 1; }
-  return f32(i);
-}
-fn __js_ceil(x: f32) {
-  let i = int(x);
-  if (f32(i) < x) { i = i + 1; }
-  return f32(i);
-}
-fn __js_round(x: f32) {
-  if (x >= 0.0f) { return __js_floor(x + 0.5f); }
-  return __js_ceil(x - 0.5f);
-}
-fn __js_abs(x: f32) {
-  if (x < 0.0f) { return 0.0f - x; }
-  return x;
-}
-fn __js_min(a: f32, b: f32) {
-  if (a < b) { return a; }
-  return b;
-}
-fn __js_max(a: f32, b: f32) {
-  if (a > b) { return a; }
-  return b;
-}
-fn __js_sign(x: f32) {
-  if (x > 0.0f) { return 1.0f; }
-  if (x < 0.0f) { return 0.0f - 1.0f; }
-  return 0.0f;
-}
-fn __js_bitnot(x: f32) {
-  return 0.0f - 1.0f - x;
-}
-fn __js_and(a: f32, b: f32) {
-  let x = int(a);
-  let y = int(b);
-  return f32(x & y);
-}
-fn __js_or(a: f32, b: f32) {
-  let x = int(a);
-  let y = int(b);
-  return f32(x | y);
-}
-fn __js_xor(a: f32, b: f32) {
-  let x = int(a);
-  let y = int(b);
-  return f32(x ^ y);
-}
-fn __js_shl(a: f32, b: f32) {
-  let x = int(a);
-  let y = int(b);
-  return f32(x << y);
-}
-fn __js_shr(a: f32, b: f32) {
-  let x = int(a);
-  let y = int(b);
-  return f32(x >> y);
-}
-fn __js_ushr(a: f32, b: f32) {
-  let x = int(a);
-  let y = int(b);
-  return f32(x >> y);
-}
-fn __js_tan(x: f32) {
-  let c = f32_cos(x);
-  if (c == 0.0f) { return 0.0f; }
-  return f32_sin(x) / c;
-}
-fn __js_atan2(y: f32, x: f32) {
-  let ax = __js_abs(x);
-  let ay = __js_abs(y);
-  let d = ax + ay;
-  if (d == 0.0f) { return 0.0f; }
-  let r = (x - y) / d;
-  return r * 1.5707963f;
-}
-fn __js_hypot(a: f32, b: f32) {
-  let s = a * a + b * b;
-  if (s > 0.0f) { return fsqrt(s); }
-  return 0.0f;
-}
-fn __js_exp(x: f32) {
-  let y = x;
-  if (y > 20.0f) { y = 20.0f; }
-  if (y < 0.0f - 20.0f) { y = 0.0f - 20.0f; }
-  let n = int(y / 0.6931472f);
-  let r = y - f32(n) * 0.6931472f;
-  let s = 1.0f;
-  let term = 1.0f;
-  let i = 1;
-  while (i <= 8) {
-    term = term * r / f32(i);
-    s = s + term;
-    i = i + 1;
-  }
-  if (n > 0) {
-    let k = 0;
-    while (k < n) { s = s * 2.0f; k = k + 1; }
-  }
-  if (n < 0) {
-    let k = 0;
-    while (k > n) { s = s * 0.5f; k = k - 1; }
-  }
-  return s;
-}
-fn __js_log(x: f32) {
-  let y = x;
-  if (y <= 0.0f) { return 0.0f; }
-  let n = 0;
-  while (y > 2.0f) { y = y * 0.5f; n = n + 1; }
-  while (y < 1.0f) { y = y * 2.0f; n = n - 1; }
-  let t = (y - 1.0f) / (y + 1.0f);
-  let t2 = t * t;
-  let s = 0.0f;
-  let term = t;
-  let i = 1;
-  while (i <= 9) {
-    s = s + term / f32(i);
-    term = term * t2;
-    i = i + 2;
-  }
-  return s * 2.0f + f32(n) * 0.6931472f;
-}
-fn __js_pow(a: f32, b: f32) {
-  if (b == 0.0f) { return 1.0f; }
-  if (a <= 0.0f) { return 0.0f; }
-  return __js_exp(__js_log(a) * b);
-}
-fn __js_is_array(v: f32) {
-  if (v < 10000000.0f) { return 0.0f; }
-  let b = f32(int(v - 10000000.0f));
-  if (__mem[int(b)] == 2.0f) { return 1.0f; }
-  return 0.0f;
-}
-fn __js_arr_from(v: f32) {
-  if (v >= 10000000.0f) {
-    let b = f32(int(v - 10000000.0f));
-    if (__mem[int(b)] == 2.0f) {
-      let n = __mem[int(b + 1.0f)];
-      let out = __js_arr_new(n + 1.0f);
-      let i = 0.0f;
-      while (i < n) {
-        let z = __js_arr_push(out, __js_arr_get(v, i));
-        i = i + 1.0f;
-      }
-      return out;
-    }
-  }
-  let out = __js_arr_new(2.0f);
-  let z = __js_arr_push(out, v);
-  return out;
-}
-fn __js_assign(dst: f32, src: f32) {
-  if (dst >= 10000000.0f && src >= 10000000.0f) {
-    let b = f32(int(src - 10000000.0f));
-    if (__mem[int(b)] == 4.0f) {
-      let n = __mem[int(b + 1.0f)];
-      let p = __mem[int(b + 3.0f)];
-      let i = 0.0f;
-      while (i < n) {
-        let k = __mem[int(p + i * 2.0f)];
-        let v = __mem[int(p + i * 2.0f + 1.0f)];
-        let z = __js_setprop(dst, k, v);
-        i = i + 1.0f;
-      }
-    }
-  }
-  return dst;
-}
-fn __js_json_parse(v: f32) {
-  let vv = __js_obj_new();
-  return vv;
-}
-fn __js_json_stringify(v: f32) {
-  return v * 31.0f + 7.0f;
-}
-fn __js_from_char_code(c: f32) {
-  return __js_mod(c, 500000.0f) + 1.0f;
+fn __js_call_rt(callee: f32, argc: f32) {
+  let a0 = jsrt(22.0f, argc, 0.0f, 0.0f, 0.0f, 0.0f);
+  let a1 = jsrt(22.0f, argc, 1.0f, 0.0f, 0.0f, 0.0f);
+  let a2 = jsrt(22.0f, argc, 2.0f, 0.0f, 0.0f, 0.0f);
+  let a3 = jsrt(22.0f, argc, 3.0f, 0.0f, 0.0f, 0.0f);
+  let a4 = jsrt(22.0f, argc, 4.0f, 0.0f, 0.0f, 0.0f);
+  let a5 = jsrt(22.0f, argc, 5.0f, 0.0f, 0.0f, 0.0f);
+  return __js_call6(callee, a0, a1, a2, a3, a4, a5);
 }
 "#;
 
@@ -3357,6 +3027,88 @@ pub fn extract_inline_script(html: &str) -> Result<String, String> {
         pos = content_end + "</script>".len();
     }
     best.ok_or_else(|| "front/js-lower: E_JS_HTML_SCRIPT: no inline script found".to_string())
+}
+
+fn split_main_chunks(body: &str, max_lines: usize) -> Vec<String> {
+    let lines: Vec<&str> = body.lines().collect();
+    let mut units: Vec<Vec<&str>> = Vec::new();
+    let mut cur: Vec<&str> = Vec::new();
+    for l in lines {
+        if l.trim() == "// __CUT__" {
+            if !cur.is_empty() {
+                units.push(std::mem::take(&mut cur));
+            }
+        } else {
+            cur.push(l);
+        }
+    }
+    if !cur.is_empty() {
+        units.push(cur);
+    }
+    if units.is_empty() {
+        return vec![String::new()];
+    }
+    fn idents(s: &str, out: &mut std::collections::HashSet<String>) {
+        let mut cur = String::new();
+        for ch in s.chars() {
+            if ch.is_ascii_alphanumeric() || ch == '_' {
+                cur.push(ch);
+            } else if !cur.is_empty() {
+                out.insert(std::mem::take(&mut cur));
+            }
+        }
+        if !cur.is_empty() {
+            out.insert(cur);
+        }
+    }
+    let mut first_def: Vec<Vec<String>> = Vec::new();
+    let mut occurrences: Vec<std::collections::HashSet<String>> = Vec::new();
+    let mut all_occ: std::collections::HashMap<String, Vec<usize>> = std::collections::HashMap::new();
+    for (ui, u) in units.iter().enumerate() {
+        let mut defs = Vec::new();
+        let mut occ = std::collections::HashSet::new();
+        for l in u {
+            let t = l.trim();
+            if let Some(rest) = t.strip_prefix("let ") {
+                let name: String = rest
+                    .trim_start()
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                if !name.is_empty() {
+                    defs.push(name);
+                }
+            }
+            idents(l, &mut occ);
+        }
+        for n in &occ {
+            all_occ.entry(n.clone()).or_default().push(ui);
+        }
+        first_def.push(defs);
+        occurrences.push(occ);
+    }
+    let last_use = |name: &str| -> usize {
+        all_occ.get(name).and_then(|v| v.last().copied()).unwrap_or(0)
+    };
+    let mut chunks: Vec<String> = Vec::new();
+    let mut acc: Vec<&str> = Vec::new();
+    let mut acc_lines = 0usize;
+    let mut acc_defs: Vec<String> = Vec::new();
+    for (ui, u) in units.iter().enumerate() {
+        let ulen = u.len();
+        acc.extend(u.iter().copied());
+        acc_lines += ulen;
+        acc_defs.extend(first_def[ui].iter().cloned());
+        let is_last = ui + 1 == units.len();
+        let live_cross = acc_defs.iter().any(|n| last_use(n) > ui);
+        if is_last || (acc_lines >= max_lines && !live_cross) {
+            chunks.push(acc.join("\n"));
+            acc.clear();
+            acc_lines = 0;
+            acc_defs.clear();
+        }
+    }
+    chunks
 }
 
 fn split_top_chunks(body: &str, max_lines: usize) -> Vec<String> {
@@ -3394,6 +3146,27 @@ fn split_top_chunks(body: &str, max_lines: usize) -> Vec<String> {
     chunks
 }
 
+fn wrap_env_returns(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len() + 64);
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if text[i..].starts_with("return ") {
+            if let Some(semi) = text[i..].find(';') {
+                let expr = &text[i + 7..i + semi];
+                out.push_str("return __js_env_ret(__frame, ");
+                out.push_str(expr);
+                out.push_str(");");
+                i += semi + 1;
+                continue;
+            }
+        }
+        let ch = text[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
 fn convert_chunk_returns(chunk: &str, id: usize) -> String {
     let mut out = String::new();
     for line in chunk.lines() {
@@ -3486,11 +3259,15 @@ fn count_nodes(prog: &JsProgram) -> (usize, usize) {
 }
 
 pub fn lower_script_to_lila(path: &str, text: &str) -> Result<(String, LowerReport), String> {
+    lower_with_dom(path, text, None)
+}
+fn lower_with_dom(path: &str, text: &str, html: Option<&str>) -> Result<(String, LowerReport), String> {
     let toks = Lexer::tokenize(text)?;
     let mut p = Parser::new(toks);
     let prog = p.parse_program()?;
     let (total_fns, total_stmts) = count_nodes(&prog);
     let mut lw = Lowerer::new();
+    if let Some(h) = html { lw.prepare_dom(h); }
     let lila = lw.lower_program(&prog)?;
     let rep = LowerReport {
         path: path.to_string(),
@@ -3511,7 +3288,7 @@ pub fn lower_script_to_lila(path: &str, text: &str) -> Result<(String, LowerRepo
 
 pub fn lower_html_to_lila(path: &str, html: &str) -> Result<(String, LowerReport), String> {
     let script = extract_inline_script(html)?;
-    let (lila, mut rep) = lower_script_to_lila(path, &script)?;
+    let (lila, mut rep) = lower_with_dom(path, &script, Some(html))?;
     rep.path = path.to_string();
     Ok((lila, rep))
 }

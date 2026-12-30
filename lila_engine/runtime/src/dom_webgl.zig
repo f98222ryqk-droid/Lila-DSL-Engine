@@ -850,6 +850,7 @@ fn present(sid: u32) void {
 // ---------------------------------------------------------------------------
 pub fn exec(sel: u8, sid: u32, cc: u8, args: []const i32) i32 {
     if (sel == 65) return dom_js.exec(sel, sid, cc, args);
+    if (sel < 26 and dom_js.new_path_active) return dom_js.legacyGL(sel, args);
     if (sel >= 66) return ui_controls.exec(sel, args);
     if (sel >= 26) return dom_2d.exec(sel, sid, cc, args);
     initState(sid);

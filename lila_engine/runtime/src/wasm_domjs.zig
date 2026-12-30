@@ -18,6 +18,7 @@ comptime {
 const js = @import("dom_js.zig");
 const gl = @import("dom_gl.zig");
 const cover = @import("cover.zig");
+const engine = @import("engine.zig");
 
 /// Linear address of the current RGB frame (w*h*3 bytes, row-major, top first).
 export fn lila_js_frame_ptr() i32 {
@@ -35,6 +36,25 @@ export fn lila_js_frame_h() i32 {
 export fn lila_js_active() i32 {
     return if (js.isActive()) 1 else 0;
 }
+
+export fn lila_js_error_code() i32 {
+    return @intCast(js.errorCode());
+}
+
+export fn lila_vm_dbg(k: i32) i32 {
+    return engine.dbgVm(k);
+}
+
+export fn lila_js_debug(k: i32) i32 {
+    return @bitCast(js.debugInfo(@intCast(@max(0, k))));
+}
+
+export fn lila_js_global_json(name_ptr: i32, name_len: i32) i32 {
+    const name = hostSlice(name_ptr, name_len) orelse return -1;
+    return js.debugGlobalJson(name);
+}
+export fn lila_js_global_json_ptr() i32 { return @intCast(@intFromPtr(js.debugGlobalJsonPtr())); }
+export fn lila_js_global_json_len() i32 { return @intCast(js.debugGlobalJsonLen()); }
 
 fn hostSlice(ptr: i32, len: i32) ?[]const u8 {
     if (len < 0 or len > 4096) return null;

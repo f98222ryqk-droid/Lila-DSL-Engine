@@ -1171,7 +1171,7 @@ pub fn verify(m: &Module) -> Result<VerifyReport, Vec<Diag>> {
                             }
                             continue;
                         }
-                        if op.starts_with("dom_") {
+                        if op.starts_with("dom_") || op == "jsrt" {
                             let (arity, arrs, rk) = match dom_sig(op) {
                                 Some(x) => x,
                                 None => {
@@ -2230,7 +2230,7 @@ fn dom_sig(name: &str) -> Option<(usize, &'static [usize], u8)> {
         "dom_input_touch_y" => (0, &[], 2),
         "dom_input_request_animation_frame" => (0, &[], 1),
         "dom_input_now_ms" => (0, &[], 2),
-        "dom_js" => (6, &[], 2),
+        "dom_js" | "jsrt" => (6, &[], 2),
         "dom_ui_set_text" => (3, &[], 0),
         "dom_ui_text_char" => (2, &[], 0),
         "dom_ui_text_key" => (2, &[], 0),
@@ -2575,7 +2575,7 @@ fn expr_ty(
                 for a in args.iter() { let _ = expr_ty(sym, a, locals)?; }
                 return Ok(match sig.ret { crate::host_surface::HT::V => SsaTy::Void, _ => SsaTy::F32 });
             }
-            if name.starts_with("dom_") {
+            if name.starts_with("dom_") || name == "jsrt" {
                 let (arity, arrs, rk) = dom_sig(name).ok_or_else(|| format!("LILA-SSA lower: unknown DOM op '{}'", name))?;
                 if args.len() != arity { return Err(format!("LILA-SSA lower: {} takes {} args", name, arity)); }
                 for (i, a) in args.iter().enumerate() {
@@ -2973,7 +2973,7 @@ impl<'a> Lower<'a> {
         if args.len() != arity { return Err(format!("LILA-SSA lower: {} takes {} args", name, arity)); }
         let aux = name.starts_with("dom_canvas_") || name.starts_with("dom_audio_") || name.starts_with("dom_input_");
         let is_ui = name.starts_with("dom_ui_");
-        let state_name = if name == "dom_js" { "__dom_ro" } else if aux { "__dom_aux" } else { "__dom_state" };
+        let state_name = if name == "dom_js" || name == "jsrt" { "__dom_ro" } else if aux { "__dom_aux" } else { "__dom_state" };
         let state_id: u32 = if is_ui { 0 } else {
             *self.sym.garrs.get(state_name).map(|x| &x.0)
                 .ok_or_else(|| format!("LILA-SSA lower: hidden {} array missing", state_name))?
@@ -3171,7 +3171,7 @@ impl<'a> Lower<'a> {
                     let dst = b.emit(rty, InstKind::Native { op: name.to_string(), refs: vec![], args: regs })?;
                     return Ok((dst, rty, None));
                 }
-                if name.starts_with("dom_") {
+                if name.starts_with("dom_") || name == "jsrt" {
                     let (dst, ty) = self.lower_dom_call(b, env, name, args)?;
                     if ty == SsaTy::Void {
                         return Err(format!("LILA-SSA lower: void DOM call '{}' used as a value", name));
@@ -3823,7 +3823,7 @@ impl<'a> Lower<'a> {
                     b.emit(rty, InstKind::Native { op: name.to_string(), refs: vec![], args: regs })?;
                     return Ok(true);
                 }
-                if name.starts_with("dom_") {
+                if name.starts_with("dom_") || name == "jsrt" {
                     let _ = self.lower_dom_call(b, env, name, args)?;
                     return Ok(true);
                 }
