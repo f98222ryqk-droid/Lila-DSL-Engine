@@ -4350,3 +4350,57 @@ Heavy gate note: the first `test_turbo_rush_full.sh` run was interrupted by a Cl
   `effects_total` 20299 from E9) because A11 changed `scripts/js_front.mjs`
   HTML/CSS lowering; current old-pipeline values are 243702/244818 and 20486,
   pair is 707/707, 2811/2811, 20486/20486, 0 mismatches. Not caused by A12.2.
+
+## Slice E10.1 — bounded e-graph in the VDG Tier-1 path (2026-12-30)
+
+- `compiler/src/opt/vdg.rs`: Tier-1 observable roots now enter one EGGCORE
+  e-graph per observable at the exact width, saturate under hard caps, and are
+  counted `egraph_proved` only on e-class equality. Any cap marks the observable
+  `egraph_capped` and falls back to the existing VDP/VDP-bounded judge; capped
+  unproved roots get an `EGRAPH-CAPPED` mapping reason. Added `EgDomain` guard
+  rejecting f32/f64/Q24.8 before rule compilation (int/bool only), sound E10
+  rules (distributivity, shift and multiply/divide identities, select and mask
+  normalization), and report fields `egraph_proved`, `egraph_capped`,
+  `vdp_proved`, `vdp_bounded`, `refuted`, `inconclusive`, `rules_applied` per
+  proved root (JSON and text). `equiv.rs` float rule untouched.
+- `tools/omniopt/soul/src/eggcore.rs`: additive `saturate_bounded(deadline,
+  max_iters, max_nodes)` and `rule_applications` counter; old `saturate()` path
+  behavior unchanged. Caps: 6 iterations, 512 e-nodes, 10 ms/observable,
+  5000 ms/module compare.
+- New fixtures `tests/e10/egraph_{a,b}.lila` (3 shape-different integer roots)
+  and `tests/e10/float_{a,b}.lila`; new gate `scripts/test_e10_1.sh`.
+- Measured:
+  - Turbo Rush real pair (lowered cart `.lila` vs
+    `demo/turbo_rush/turbo_rush_source.html`, `lila_dsl` vs `js_html5`):
+    Tier1 **103/103 proved**, egraph_proved=103, egraph_capped=0, vdp_proved=0,
+    vdp_bounded=0, refuted=0, inconclusive=0, mismatches=0, unproved=0; rules
+    per root 0 because the 103 roots are structurally identical. The brief's
+    108/108 is the older A12.2 number; A12.3 host typing changed it and
+    `scripts/test_a12_2.sh` already pins 103.
+  - e10 rule fixture: **3/3** egraph_proved, vdp_proved=0, capped=0,
+    rules_applied 6/7/8; mismatches=0, unproved=0.
+  - huge 600-term balanced expression (wrong right side): egraph_capped=1,
+    egraph_proved=0, node budget 512 hit after 4 iterations, VDP fallback
+    refuted, mapping reason `EGRAPH-CAPPED: node budget 512 exceeded after 4
+    iterations (nodes=512); REFUTED width=32`.
+  - float fixture: egraph_proved=0, tier2 divergent=4 (f32=4). Unit test
+    rejects f32/f64/Q24.8 roots.
+  - `scripts/test_e10_1.sh`: normal PASS=10 FAIL=0; `--sabotage` corrupts root
+    `update@b0.store5`, VDG exits 3 reporting mismatches=1 refuted=1 and names
+    that root REFUTED; gate exits 1.
+- Battery: `cargo test --release` 469 lib + 195 bin pass (2 ignored) with an
+  isolated `TMPDIR` (plain `/tmp` had foreign-user collisions on
+  `/tmp/lila_v23_interop` and include temp dirs, unrelated to this slice);
+  `test_state_gate.sh` 90/90 hashes + 9/9 snapshots; `test_fp_rules.sh` PASS;
+  `render_gate.sh --strict` 26/26 ALL GREEN; `freeze_goldens.sh --check` 124
+  files zero drift; `test_export.sh --checks-only` 34/0 with isolated TMPDIR;
+  `test_vdg_gate.sh` untouched and still FAIL=1 on its known stale Turbo Rush
+  value pins (E9 243155/244271 insts, 20299 effects), all other 21 checks PASS
+  (including Tier1 algebra, Star Catcher, Lua runtime, all 3 sabotage legs).
+- Honest limits: e-graph rules are a fixed subset (no constant folding, no
+  signed div by power-of-two, no div-by-zero/INT_MIN rules); select rules are
+  unit-tested at EGGCORE node level only because LILA-SSA has no select
+  instruction; capped roots may still be proved by VDP fallback (counted
+  vdp_proved, never egraph_proved); `rules_applied` is a per-root count, not
+  per-rule-name breakdown; per-module wall deadline is per `compare()` call.
+  No golden, web cart, generated file, or existing gate script was changed.

@@ -528,6 +528,23 @@ pub struct EGraph {
     /// v2.26 — the unions count at the last lattice recompute (staleness
     /// signal: any union since → recompute before the next round reads)
     lattice_epoch: u64,
+    /// E10.1 — successful rule unions across the graph's lifetime (census
+    /// for the bounded VDG saturation path; old saturation ignores it)
+    rule_applications: u64,
+    /// E10.1 — hard node budget for `saturate_bounded`; usize::MAX disables
+    node_budget: usize,
+    /// E10.1 — set when the bounded node budget was reached
+    budget_hit: bool,
+}
+
+/// E10.1 — result of the bounded saturation entry point used by the VDG.
+#[derive(Clone, Debug)]
+pub struct BoundedSatResult {
+    pub capped: bool,
+    pub reason: Option<String>,
+    pub iterations: u32,
+    pub rule_applications: u64,
+    pub nodes: usize,
 }
 
 impl EGraph {
@@ -548,6 +565,9 @@ impl EGraph {
             lattices: Vec::new(),
             lattice_unions: 0,
             lattice_epoch: 0,
+            rule_applications: 0,
+            node_budget: usize::MAX,
+            budget_hit: false,
         }
     }
 
@@ -1235,8 +1255,13 @@ impl EGraph {
         for (mi, &m) in matched_heads.iter().enumerate() {
             let b: &[Option<ClassId>] =
                 &matched_binds[mi * binds.len()..(mi + 1) * binds.len()];
+            if self.nodes.len() >= self.node_budget {
+                self.budget_hit = true;
+                break;
+            }
             let built = self.build_pat(&rule.rhs, b);
             if self.union(m, built) {
+                self.rule_applications += 1;
                 changed = true;
             }
         }
@@ -1448,6 +1473,89 @@ impl EGraph {
     /// (the known-bits class-plane census)
     pub fn lattice_unions(&self) -> u64 {
         self.lattice_unions
+    }
+
+    /// E10.1 — bounded saturation for the VDG: hard iteration cap, hard
+    /// e-node budget and a wall-clock deadline. Returns capped=true (never
+    /// a proof) when any cap trips. Does not mutate the old `saturate` path.
+    pub fn saturate_bounded(
+        &mut self,
+        deadline: Instant,
+        max_iters: u32,
+        max_nodes: usize,
+    ) -> BoundedSatResult {
+        let start_apps = self.rule_applications;
+        let result = |capped: bool, reason: Option<String>, iterations: u32, apps: u64, nodes: usize| {
+            BoundedSatResult { capped, reason, iterations, rule_applications: apps, nodes }
+        };
+        if self.rows() > max_nodes {
+            return result(true, Some(format!("node budget {} exceeded", max_nodes)), 0, 0, self.rows());
+        }
+        if self.at_fixpoint {
+            return result(false, None, 0, 0, self.rows());
+        }
+        self.node_budget = max_nodes;
+        self.budget_hit = false;
+        let mut iterations = 0u32;
+        let mut capped_reason: Option<String> = None;
+        for _ in 0..max_iters {
+            iterations += 1;
+            if Self::deadline_tripped(&deadline) {
+                capped_reason = Some("wall-clock budget hit".to_string());
+                break;
+            }
+            let mut any_change = false;
+            if self.lattice_round() {
+                any_change = true;
+            }
+            if self.rows() > max_nodes || self.budget_hit {
+                capped_reason = Some(format!("node budget {} exceeded", max_nodes));
+                break;
+            }
+            for (rs, name) in [
+                (Ruleset::Axioms, "axioms"),
+                (Ruleset::Shift, "shift"),
+                (Ruleset::Learned, "learned"),
+            ] {
+                if Self::deadline_tripped(&deadline) {
+                    capped_reason = Some(format!("wall-clock budget hit in ruleset {}", name));
+                    break;
+                }
+                match self.run_round(rs, name, &deadline) {
+                    Err(note) => {
+                        capped_reason = Some(note);
+                        break;
+                    }
+                    Ok(changed) => {
+                        if changed {
+                            any_change = true;
+                        }
+                    }
+                }
+                if self.rows() > max_nodes || self.budget_hit {
+                    capped_reason = Some(format!("node budget {} exceeded", max_nodes));
+                    break;
+                }
+            }
+            if capped_reason.is_some() {
+                break;
+            }
+            if !any_change {
+                self.at_fixpoint = true;
+                break;
+            }
+        }
+        if capped_reason.is_none() && max_iters == 0 {
+            capped_reason = Some("iteration budget 0 exceeded".to_string());
+        }
+        let capped = capped_reason.is_some();
+        if !capped {
+            self.rebuild();
+        }
+        let apps = self.rule_applications.saturating_sub(start_apps);
+        self.node_budget = usize::MAX;
+        self.budget_hit = false;
+        result(capped, capped_reason, iterations, apps, self.rows())
     }
 
     pub fn saturate(&mut self, deadline: Instant) -> (bool, Option<String>) {

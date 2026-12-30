@@ -40,14 +40,17 @@ interface shared by every frontend:
   canonicalized by sorted leaf key so both sides use identical `Arg` indices.
 - Proof engines: EGGCORE e-class saturation (`compiler/omniopt_egg`) plus the
   existing `omniopt-vdp` verifier through `equiv::judge_nodes`.
-  - `PROVED`: VDP certificate, or EGGCORE e-class equality for structurally
-    identical trees or at width <= 16 (the EGGCORE rule set's mask width).
-  - Widths > 16: VDP reports `BOUNDED-EQUIVALENT` when only the 16-bit
+  - Above 16 bits, width-masked EGGCORE equality from the old E9 path was not
+    counted as a proof; **E10.1** replaces that with a per-observable EGGCORE
+    graph created at the exact width (see the E10.1 section below).
+  - `PROVED`: E10.1 e-class equality after bounded saturation, or a VDP
+    certificate when e-graph saturation does not prove and does not cap.
+  - Widths > 16: VDP still reports `BOUNDED-EQUIVALENT` when only the 16-bit
     exhaustive/witness certificate applies; these are counted as bounded, never
-    as unbounded proofs. Width-masked EGGCORE equality above 16 bits is not
-    counted as a proof.
+    as unbounded proofs.
   - `REFUTED`: VDP witness replayed by the existing oracle; counted mismatch.
-  - `INCONCLUSIVE` / unmatched roots: reported as unproved with node mappings.
+  - `INCONCLUSIVE` / unmatched / capped-but-unproved roots: reported as unproved
+    with node mappings and reasons.
 - Module coverage currently counts 11,128 integer instruction roots in Turbo
   Rush, but only 707 integer observables (store values, returns, branch
   conditions) are used for the pair proof. The remaining 13,633
@@ -183,6 +186,72 @@ and the JSON counters:
    with `rng_order_mismatch=1`, exit 3.
 4. **Deliberate Tier-1 corruption** (negative control): `(s + 2) + 3` ->
    `(s + 2) - 3`; VDP **REFUTED** the changed store value, exit 3.
+
+## E10.1 — bounded e-graph inside the Tier-1 VDG path
+
+- `compiler/src/opt/vdg.rs` now inserts both observable roots into one
+  EGGCORE e-graph (`compiler/omniopt_egg`) per observable and runs bounded
+  equality saturation before calling the existing VDP judge.
+  An observable is counted `egraph_proved` only when both roots land in the
+  same e-class after saturation; nothing is proved by a guess. E-graph
+  saturation alone never returns `REFUTED`; the VDP fallback still does.
+- Added `EGraph::saturate_bounded(deadline, max_iters, max_nodes)` in
+  `tools/omniopt/soul/src/eggcore.rs` (additive; the old `saturate` path is
+  unchanged) and `rule_applications` counters. Hard caps used by the VDG:
+  `max_iters=6`, `max_nodes=512` e-nodes, `observable_ms=10` per observable,
+  `module_ms=5000` per `compare()` module comparison. On any trip the root is
+  counted `egraph_capped`, falls back to VDP/VDP-bounded, and a capped root
+  that stays unproved carries an `EGRAPH-CAPPED: ...` mapping reason. It is
+  never counted as `egraph_proved`.
+- Sound integer/boolean rules: EGGCORE's built-in commutativity,
+  associativity, identity, annihilation, idempotence, cancellation,
+  absorption, shift strength-reduction, sub-constant-negation, select abs and
+  lattice rules, plus E10 rules generated at the exact width: forward
+  distributivity for `*` over `+`/`-` and `&`/`|` over `|`/`&`, shift
+  identities (`x<<0`, `x>>0`, `x<<1 == x+x`), multiply/divide identities
+  (`x/1`, `x%1`, power-of-two `x*2^k == x<<k`, `udiv x 2^k == lshr x k`,
+  `urem x 2^k == x & (2^k-1)`), select normalization (`sel(c,a,a)==a`,
+  constant condition, `eq x x`/`ne x x`), and full-mask/select-mask movement.
+  No associative or distributive rule is offered to f32, f64 or saturating
+  Q24.8: `IntRoot` carries an `EgDomain` and `egraph_prove_pair` rejects any
+  domain other than `int`/`bool` before rule compile; the float/Q24.8 test
+  asserts rejection and that the expression text is unchanged. `equiv.rs`'s
+  float-never-algebraically-rewritten rule is untouched.
+- Report shape stays compatible: existing Tier-1 keys are kept. New fields in
+  the JSON (`pair.tier1`, top-level `pair`, and per-function `tier1`) and the
+  text report are `egraph_proved`, `egraph_capped`, `vdp_proved`, `vdp_bounded`,
+  `refuted`, `inconclusive`, and `rules_per_proved_root` (text:
+  `EGRAPH RULES APPLIED PER PROVED ROOT`). `rules_applied` counts successful
+  e-graph union applications (built-in + E10 rules) for that observable.
+- Measured on this tree (commit base `7a7048a`):
+  - Turbo Rush real pair (cart lowered with the default A12.2/A12.3 front end
+    vs `demo/turbo_rush/turbo_rush_source.html`, `lila_dsl` vs `js_html5`):
+    Tier 1 **103/103 proved**, `egraph_proved=103`, `egraph_capped=0`,
+    `vdp_proved=0`, `vdp_bounded=0`, `refuted=0`, `inconclusive=0`,
+    `mismatches=0`, `unproved=0`. The brief's 108/108 is the older A12.2
+    figure; A12.3 changed host typing and `scripts/test_a12_2.sh` pins 103.
+    The 103 roots are structurally identical, so per-root `rules_applied=0`.
+  - `tests/e10/egraph_a.lila` vs `egraph_b.lila` (distributivity, shift/mul,
+    mask distribution): **3/3** proved by e-class equality, `egraph_proved=3`,
+    `vdp_proved=0`, `rules_applied` 6/7/8 on the three roots.
+  - Huge 600-term balanced expression: `egraph_capped=1`, `egraph_proved=0`,
+    node budget 512 hit after 4 iterations; VDP fallback refuted the wrong
+    right side and the mapping reason reads `EGRAPH-CAPPED: node budget 512
+    exceeded after 4 iterations (nodes=512); REFUTED width=32`.
+  - Float fixture: Tier-1 `egraph_proved=0`, Tier-2 `divergent=4`
+    (`f32_divergent=4`); Rust unit test rejects f32/f64/Q24.8 roots.
+  - `scripts/test_e10_1.sh`: normal PASS=10 FAIL=0; `--sabotage` corrupts the
+    `update@b0.store5` root, VDG exits 3 reporting `mismatches=1 refuted=1`
+    and names that root `REFUTED`, gate exits 1.
+- Honest limits: the E10 rule set is a fixed sound subset, not all bitvector /
+  integer identities; the e-graph does no constant folding (VDP still proves
+  `(s+2)+3 == 5+s`), no signed divide-by-power-of-two rewrite and no division
+  by zero / `INT_MIN / -1` rewrites. LILA-SSA has no select instruction, so
+  select rules are exercised at the EGGCORE node level only, not through a SSA
+  root. A capped e-graph result can still be proved by the VDP fallback and is
+  then counted `vdp_proved` (never `egraph_proved`). `rules_applied` is a count
+  per root, not a per-rule-name breakdown. The per-module deadline is per
+  `compare()` call; `compare_per_function` makes one call per function.
 
 ## What is not built (not claimed as covered)
 

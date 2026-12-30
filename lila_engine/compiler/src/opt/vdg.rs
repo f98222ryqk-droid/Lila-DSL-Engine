@@ -29,7 +29,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use omniopt_egg::eggcore::EGraph;
-use omniopt_egg::job::{Node as EggNode, RootInput};
+use omniopt_egg::job::{LearnedRule, Node as EggNode, RootInput};
 use omniopt_egg::wasmtime::Instant;
 
 use super::equiv::{judge_nodes, Verdict};
@@ -269,12 +269,39 @@ impl SExpr {
     }
 }
 
+/// E10.1 — domain of an integer/bool/float root.  Only `Int` and `Bool` may
+/// enter the e-graph; `F32`, `F64` and saturating Q24.8 are rejected by a
+/// code-level guard before any rule can run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EgDomain {
+    Int,
+    Bool,
+    Float32,
+    Float64,
+    Q24_8,
+}
+impl EgDomain {
+    pub fn name(self) -> &'static str {
+        match self {
+            EgDomain::Int => "int",
+            EgDomain::Bool => "bool",
+            EgDomain::Float32 => "f32",
+            EgDomain::Float64 => "f64",
+            EgDomain::Q24_8 => "q24_8",
+        }
+    }
+    pub fn algebraic_allowed(self) -> bool {
+        matches!(self, EgDomain::Int | EgDomain::Bool)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct IntRoot {
     pub expr: SExpr,
     pub width: u32,
     pub nodes: usize,
     pub node_key: String,
+    pub domain: EgDomain,
 }
 
 #[derive(Clone, Debug)]
@@ -447,6 +474,16 @@ fn is_float_ty(t: SsaTy) -> bool {
     matches!(t, SsaTy::F32 | SsaTy::F64 | SsaTy::Q32_32)
 }
 
+fn domain_of_ty(t: SsaTy) -> EgDomain {
+    match t {
+        SsaTy::Bool => EgDomain::Bool,
+        SsaTy::F32 => EgDomain::Float32,
+        SsaTy::F64 => EgDomain::Float64,
+        SsaTy::Q32_32 => EgDomain::Q24_8,
+        _ => EgDomain::Int,
+    }
+}
+
 fn const_int(cv: ConstVal) -> Option<(String, u32)> {
     Some(match cv {
         ConstVal::I32(v) => (v.to_string(), 32),
@@ -503,7 +540,7 @@ impl<'a> FnLift<'a> {
                 let (v, bits) = const_int(*cv)?;
                 SExpr::Const { v, bits }
             }
-            InstKind::IntBin { op, lhs, rhs } if inst.ty != SsaTy::Q32_32 => {
+            InstKind::IntBin { op, lhs, rhs } if !is_float_ty(inst.ty) => {
                 let (a, c) = (Box::new(b(*lhs)?), Box::new(b(*rhs)?));
                 match op {
                     IntOp::Add => SExpr::Add(a, c),
@@ -759,13 +796,14 @@ fn lift_function(f: &Function) -> VdgFunction {
     for b in &f.blocks {
         let mut fp_ord = 0u32;
         let mut add_obs = |r: Reg, tag: &str| {
+            let domain = ctx.reg_ty(r).map(domain_of_ty).unwrap_or(EgDomain::Int);
             let expr = match ctx.int_expr(r, 0) {
                 Some(e) if e.node_count() > 1 => e,
                 _ => return,
             };
             let nodes = expr.node_count();
             let node_key = format!("{}@{tag}", f.name);
-            int_observables.insert((0, obs_idx), IntRoot { expr, width: int_width, nodes, node_key });
+            int_observables.insert((0, obs_idx), IntRoot { expr, width: int_width, nodes, node_key, domain });
             obs_idx += 1;
         };
         for (idx, inst) in b.insts.iter().enumerate() {
@@ -813,7 +851,7 @@ fn lift_function(f: &Function) -> VdgFunction {
                     Some(expr) => {
                         let nodes = expr.node_count();
                         let node_key = format!("{}@b{}.r{}", f.name, b.id, inst.dst);
-                        int_roots.insert((b.id, inst.dst), IntRoot { expr, width: int_width, nodes, node_key });
+                        int_roots.insert((b.id, inst.dst), IntRoot { expr, width: int_width, nodes, node_key, domain: domain_of_ty(inst.ty) });
                     }
                     None => int_unsupported += 1,
                 }
@@ -890,6 +928,39 @@ impl KindName for InstKind {
 // three-tier comparison
 // ============================================================================
 
+/// E10.1 — hard caps for the Tier-1 e-graph saturation.  Every cap is
+/// checked by `saturate_bounded`; a trip marks the observable capped and
+/// never egraph-proved.
+#[derive(Clone, Copy, Debug)]
+pub struct EgCaps {
+    pub max_iters: u32,
+    pub max_nodes: usize,
+    pub observable_ms: u64,
+    pub module_ms: u64,
+}
+pub const EGRAPH_CAPS: EgCaps = EgCaps {
+    max_iters: 6,
+    max_nodes: 512,
+    observable_ms: 10,
+    module_ms: 5000,
+};
+
+#[derive(Clone, Debug)]
+pub struct EgRootProof {
+    pub node: String,
+    pub rules_applied: u64,
+    pub iterations: u32,
+}
+
+#[derive(Clone, Debug)]
+pub enum EgOutcome {
+    Proved { rules_applied: u64, iterations: u32 },
+    Capped { reason: String },
+    NotProved,
+    Rejected { reason: String },
+    Unsupported { reason: String },
+}
+
 #[derive(Clone, Debug)]
 pub struct Mapping {
     pub tier: u8,
@@ -913,6 +984,12 @@ pub struct TierReport {
     pub int_unmatched_left: usize,
     pub int_unmatched_right: usize,
     pub int_egg_eclass_proved: usize,
+    // E10.1 Tier 1 prover split (additive fields; existing counters keep shape)
+    pub int_egraph_proved: usize,
+    pub int_egraph_capped: usize,
+    pub int_vdp_proved: usize,
+    pub int_vdp_bounded: usize,
+    pub egraph_root_rules: Vec<EgRootProof>,
     // Tier 2
     pub fp_pairs_total: usize,
     pub fp_isomorphic: usize,
@@ -1025,7 +1102,9 @@ pub fn compare(left: &VdgModule, right: &VdgModule) -> TierReport {
         match (lmap.get(name), rmap.get(name)) {
             (Some(lf), Some(rf)) => {
                 rep.functions_compared += 1;
-                compare_int_function(lf, rf, &mut rep);
+                let module_deadline =
+                    Instant::now() + Duration::from_millis(EGRAPH_CAPS.module_ms);
+                compare_int_function(lf, rf, &mut rep, module_deadline);
                 compare_fp_function(lf, rf, &mut rep);
                 compare_effect_function(lf, rf, &mut rep);
             }
@@ -1069,7 +1148,12 @@ pub fn compare(left: &VdgModule, right: &VdgModule) -> TierReport {
     rep
 }
 
-fn compare_int_function(lf: &VdgFunction, rf: &VdgFunction, rep: &mut TierReport) {
+fn compare_int_function(
+    lf: &VdgFunction,
+    rf: &VdgFunction,
+    rep: &mut TierReport,
+    module_deadline: Instant,
+) {
     let mut leaves = BTreeSet::new();
     for r in lf.int_observables.values() {
         r.expr.collect_leaves(&mut leaves);
@@ -1088,6 +1172,47 @@ fn compare_int_function(lf: &VdgFunction, rf: &VdgFunction, rep: &mut TierReport
             (Some(a), Some(b)) => {
                 rep.int_pairs_total += 1;
                 let node = a.node_key.clone();
+                let outcome = egraph_prove_pair(a, b, &leaf_map, &EGRAPH_CAPS, module_deadline);
+                let capped_reason = match outcome {
+                    EgOutcome::Proved { rules_applied, iterations } => {
+                        rep.int_pairs_proved += 1;
+                        rep.int_egraph_proved += 1;
+                        rep.int_egg_eclass_proved += 1;
+                        rep.egraph_root_rules.push(EgRootProof {
+                            node: node.clone(),
+                            rules_applied,
+                            iterations,
+                        });
+                        continue;
+                    }
+                    EgOutcome::Capped { reason } => {
+                        rep.int_egraph_capped += 1;
+                        Some(reason)
+                    }
+                    EgOutcome::Rejected { reason } => {
+                        rep.int_pairs_inconclusive += 1;
+                        rep.mappings.push(Mapping {
+                            tier: 1,
+                            node,
+                            left: a.expr.render(),
+                            right: b.expr.render(),
+                            reason: format!("EGRAPH-REJECTED: {reason}"),
+                        });
+                        continue;
+                    }
+                    EgOutcome::Unsupported { reason } => {
+                        rep.int_pairs_inconclusive += 1;
+                        rep.mappings.push(Mapping {
+                            tier: 1,
+                            node,
+                            left: a.expr.render(),
+                            right: b.expr.render(),
+                            reason,
+                        });
+                        continue;
+                    }
+                    EgOutcome::NotProved => None,
+                };
                 let (Some(ea), Some(eb)) = (a.expr.to_egg(&leaf_map), b.expr.to_egg(&leaf_map)) else {
                     rep.int_pairs_inconclusive += 1;
                     rep.mappings.push(Mapping {
@@ -1097,40 +1222,41 @@ fn compare_int_function(lf: &VdgFunction, rf: &VdgFunction, rep: &mut TierReport
                     continue;
                 };
                 let width = a.width.max(b.width).min(64).max(1);
-                let egg_ok = egg_eclass_equal(&ea, &eb);
+                let cap_prefix = capped_reason
+                    .as_ref()
+                    .map(|r| format!("EGRAPH-CAPPED: {r}; "))
+                    .unwrap_or_default();
+                // Fallback: the existing VDP/VDP-bounded verifier judges the
+                // pair.  E-graph saturation alone never returns REFUTED.
                 let verdict = judge_nodes(&ea, &eb, width);
                 match verdict {
                     Verdict::Proved { .. } => {
                         rep.int_pairs_proved += 1;
-                        if egg_ok { rep.int_egg_eclass_proved += 1; }
+                        rep.int_vdp_proved += 1;
                     }
-                    Verdict::BoundedEquivalent { .. } => {
+                    Verdict::BoundedEquivalent { bound, .. } => {
                         rep.int_pairs_bounded += 1;
-                        if egg_ok { rep.int_egg_eclass_proved += 1; }
+                        rep.int_vdp_bounded += 1;
+                        if let Some(r) = &capped_reason {
+                            rep.mappings.push(Mapping {
+                                tier: 1, node, left: a.expr.render(), right: b.expr.render(),
+                                reason: format!("EGRAPH-CAPPED: {r}; VDP BOUNDED-EQUIVALENT {bound}"),
+                            });
+                        }
                     }
                     Verdict::Refuted { .. } => {
                         rep.int_pairs_refuted += 1;
                         rep.mappings.push(Mapping {
                             tier: 1, node, left: a.expr.render(), right: b.expr.render(),
-                            reason: format!("REFUTED width={width}"),
+                            reason: format!("{cap_prefix}REFUTED width={width}"),
                         });
                     }
                     Verdict::Inconclusive { reason } => {
-                        // EGGCORE e-class equality is accepted as an exact
-                        // proof only for structural equality, or at width <=16
-                        // where the rule set's width mask is the real width.
-                        // Above 16 bits, width-masked egg rules alone are not
-                        // reported as an unbounded proof.
-                        if egg_ok && (a.expr == b.expr || width <= 16) {
-                            rep.int_pairs_proved += 1;
-                            rep.int_egg_eclass_proved += 1;
-                        } else {
-                            rep.int_pairs_inconclusive += 1;
-                            rep.mappings.push(Mapping {
-                                tier: 1, node, left: a.expr.render(), right: b.expr.render(),
-                                reason: format!("INCONCLUSIVE: {reason}"),
-                            });
-                        }
+                        rep.int_pairs_inconclusive += 1;
+                        rep.mappings.push(Mapping {
+                            tier: 1, node, left: a.expr.render(), right: b.expr.render(),
+                            reason: format!("{cap_prefix}INCONCLUSIVE: {reason}"),
+                        });
                     }
                 }
             }
@@ -1153,25 +1279,256 @@ fn compare_int_function(lf: &VdgFunction, rf: &VdgFunction, rep: &mut TierReport
     }
 }
 
-fn egg_eclass_equal(a: &EggNode, b: &EggNode) -> bool {
-    if a == b {
-        return true;
+/* ---------------- E10.1 e-graph saturation helpers ---------------- */
+
+fn eg_var(i: u32) -> EggNode {
+    EggNode::Arg { idx: i }
+}
+fn eg_const(v: i64) -> EggNode {
+    EggNode::Const { v: Rc::from(v.to_string()) }
+}
+fn eg_add(a: EggNode, b: EggNode) -> EggNode {
+    EggNode::Add { kids: Rc::new((a, b)) }
+}
+fn eg_sub(a: EggNode, b: EggNode) -> EggNode {
+    EggNode::Sub { kids: Rc::new((a, b)) }
+}
+fn eg_mul(a: EggNode, b: EggNode) -> EggNode {
+    EggNode::Mul { kids: Rc::new((a, b)) }
+}
+fn eg_shl(a: EggNode, b: EggNode) -> EggNode {
+    EggNode::Shl { kids: Rc::new((a, b)) }
+}
+fn eg_lshr(a: EggNode, b: EggNode) -> EggNode {
+    EggNode::LShr { kids: Rc::new((a, b)) }
+}
+fn eg_ashr(a: EggNode, b: EggNode) -> EggNode {
+    EggNode::AShr { kids: Rc::new((a, b)) }
+}
+fn eg_and(a: EggNode, b: EggNode) -> EggNode {
+    EggNode::And { kids: Rc::new((a, b)) }
+}
+fn eg_or(a: EggNode, b: EggNode) -> EggNode {
+    EggNode::Or { kids: Rc::new((a, b)) }
+}
+fn eg_udiv(a: EggNode, b: EggNode) -> EggNode {
+    EggNode::UDiv { kids: Rc::new((a, b)) }
+}
+fn eg_sdiv(a: EggNode, b: EggNode) -> EggNode {
+    EggNode::SDiv { kids: Rc::new((a, b)) }
+}
+fn eg_urem(a: EggNode, b: EggNode) -> EggNode {
+    EggNode::URem { kids: Rc::new((a, b)) }
+}
+fn eg_srem(a: EggNode, b: EggNode) -> EggNode {
+    EggNode::SRem { kids: Rc::new((a, b)) }
+}
+fn eg_sel(a: EggNode, b: EggNode, c: EggNode) -> EggNode {
+    EggNode::Sel { kids: Rc::new((a, b, c)) }
+}
+fn eg_icmp(pred: &str, a: EggNode, b: EggNode) -> EggNode {
+    EggNode::Icmp { pred: Rc::from(pred), kids: Rc::new((a, b)) }
+}
+
+fn collect_eg_consts(n: &EggNode, mask: u64, out: &mut BTreeSet<u64>) {
+    if let EggNode::Const { v } = n {
+        let raw = v
+            .parse::<i64>()
+            .map(|x| x as u64)
+            .or_else(|_| v.parse::<u64>());
+        if let Ok(x) = raw {
+            out.insert(x & mask);
+        }
     }
-    let roots = [
-        RootInput { id: "left".into(), tree: a.clone() },
-        RootInput { id: "right".into(), tree: b.clone() },
-    ];
-    let mut g = EGraph::new(16);
-    if g.compile_rules(&roots, &[]).is_err() {
-        return false;
-    }
-    let (Ok(_), Ok(_)) = (g.insert_tree(a), g.insert_tree(b)) else {
-        return false;
+    n.for_each_kid(|k| collect_eg_consts(k, mask, out));
+}
+
+/// E10.1 sound integer/boolean rule set added on top of EGGCORE's built-in
+/// commutativity, associativity, identity, annihilation, idempotence,
+/// cancellation, absorption, shift strength-reduction and lattice rules.
+/// Rules are generated for the exact graph width; no float/Q24.8 node can
+/// reach this function because `egraph_prove_pair` rejects those domains.
+fn e10_egraph_rules(a: &EggNode, b: &EggNode, width: u32) -> Vec<LearnedRule> {
+    let mut rules: Vec<LearnedRule> = Vec::new();
+    let mut push = |id: &str, lhs: EggNode, rhs: EggNode| {
+        rules.push(LearnedRule {
+            id: id.to_string(),
+            width,
+            lhs,
+            rhs,
+            origin: "e10_1".to_string(),
+            hits: 0,
+        });
     };
-    let _ = g.saturate(Instant::now() + Duration::from_millis(25));
-    match (g.lookup_class(a), g.lookup_class(b)) {
-        (Some(x), Some(y)) => x == y,
-        _ => false,
+    let v0 = || eg_var(0);
+    let v1 = || eg_var(1);
+    let v2 = || eg_var(2);
+    // ---- distributivity (integer ring + bitwise lattice), forward forms ----
+    // EGGCORE's built-in axioms already factor add-of-muls; the forward rules
+    // cover expanded targets without the explosion of bidirectional closure.
+    push("dist_mul_add_lr", eg_mul(v0(), eg_add(v1(), v2())), eg_add(eg_mul(v0(), v1()), eg_mul(v0(), v2())));
+    push("dist_mul_sub_lr", eg_mul(v0(), eg_sub(v1(), v2())), eg_sub(eg_mul(v0(), v1()), eg_mul(v0(), v2())));
+    push("dist_and_or_lr", eg_and(v0(), eg_or(v1(), v2())), eg_or(eg_and(v0(), v1()), eg_and(v0(), v2())));
+    push("dist_or_and_lr", eg_or(v0(), eg_and(v1(), v2())), eg_and(eg_or(v0(), v1()), eg_or(v0(), v2())));
+    // ---- shift identities ----
+    push("shl_zero", eg_shl(v0(), eg_const(0)), v0());
+    push("lshr_zero", eg_lshr(v0(), eg_const(0)), v0());
+    push("ashr_zero", eg_ashr(v0(), eg_const(0)), v0());
+    push("shl1_add", eg_shl(v0(), eg_const(1)), eg_add(v0(), v0()));
+    push("add_shl1", eg_add(v0(), v0()), eg_shl(v0(), eg_const(1)));
+    // ---- multiply/divide identities (no division by zero / INT_MIN cases) ----
+    push("udiv_one", eg_udiv(v0(), eg_const(1)), v0());
+    push("sdiv_one", eg_sdiv(v0(), eg_const(1)), v0());
+    push("urem_one", eg_urem(v0(), eg_const(1)), eg_const(0));
+    push("srem_one", eg_srem(v0(), eg_const(1)), eg_const(0));
+    // ---- select normalization ----
+    push("sel_same_arms", eg_sel(v0(), v1(), v1()), v1());
+    push("sel_true", eg_sel(eg_const(1), v1(), v2()), v1());
+    push("sel_false", eg_sel(eg_const(0), v1(), v2()), v2());
+    push("sel_eq_self", eg_sel(eg_icmp("eq", v0(), v0()), v1(), v2()), v1());
+    push("sel_ne_self", eg_sel(eg_icmp("ne", v0(), v0()), v1(), v2()), v2());
+    // ---- mask normalization (full width mask + select/mask movement) ----
+    let mask: u64 = if width >= 64 { u64::MAX } else { (1u64 << width) - 1 };
+    let fm = mask as i64;
+    push(
+        "sel_mask_movement",
+        eg_sel(v0(), eg_and(v1(), eg_const(fm)), eg_and(v2(), eg_const(fm))),
+        eg_and(eg_sel(v0(), v1(), v2()), eg_const(fm)),
+    );
+    // ---- constant-specific multiply/shift/divide identities ----
+    let mut consts = BTreeSet::new();
+    collect_eg_consts(a, mask, &mut consts);
+    collect_eg_consts(b, mask, &mut consts);
+    for c in consts {
+        if c == 0 || c == 1 {
+            continue;
+        }
+        if c & (c - 1) == 0 {
+            let k = c.trailing_zeros();
+            if k > 0 && k < width {
+                push(
+                    &format!("mul_pow2_to_shl_{c}"),
+                    eg_mul(v0(), eg_const(c as i64)),
+                    eg_shl(v0(), eg_const(k as i64)),
+                );
+                push(
+                    &format!("shl_to_mul_pow2_{c}"),
+                    eg_shl(v0(), eg_const(k as i64)),
+                    eg_mul(v0(), eg_const(c as i64)),
+                );
+                push(
+                    &format!("udiv_pow2_to_lshr_{c}"),
+                    eg_udiv(v0(), eg_const(c as i64)),
+                    eg_lshr(v0(), eg_const(k as i64)),
+                );
+                push(
+                    &format!("urem_pow2_to_and_{c}"),
+                    eg_urem(v0(), eg_const(c as i64)),
+                    eg_and(v0(), eg_const((c - 1) as i64)),
+                );
+            }
+        }
+    }
+    rules
+}
+
+/// Try to prove one integer/boolean observable pair with bounded EGGCORE
+/// equality saturation.  Proved ONLY when both roots are in the same e-class
+/// after saturation; any cap returns Capped so the caller falls back to VDP.
+fn egraph_prove_pair(
+    a: &IntRoot,
+    b: &IntRoot,
+    leaf_map: &HashMap<String, u32>,
+    caps: &EgCaps,
+    module_deadline: Instant,
+) -> EgOutcome {
+    // Code-level float/Q24.8 guard: algebraic rewrites are integer/bool only.
+    if !a.domain.algebraic_allowed() || !b.domain.algebraic_allowed() {
+        return EgOutcome::Rejected {
+            reason: format!(
+                "egraph accepts integer/boolean roots only; got left={} right={}",
+                a.domain.name(),
+                b.domain.name()
+            ),
+        };
+    }
+    if Instant::now() >= module_deadline {
+        return EgOutcome::Capped {
+            reason: format!("module wall-clock budget {}ms exceeded", caps.module_ms),
+        };
+    }
+    let obs_deadline = {
+        let d = Instant::now() + Duration::from_millis(caps.observable_ms);
+        if d > module_deadline { module_deadline } else { d }
+    };
+    let (Some(ea), Some(eb)) = (a.expr.to_egg(leaf_map), b.expr.to_egg(leaf_map)) else {
+        return EgOutcome::Unsupported {
+            reason: "expression uses an op EGGCORE/prover does not model".into(),
+        };
+    };
+    let width = a.width.max(b.width).min(64).max(1);
+    let roots = [
+        RootInput { id: "left".into(), tree: ea.clone() },
+        RootInput { id: "right".into(), tree: eb.clone() },
+    ];
+    let rules = e10_egraph_rules(&ea, &eb, width);
+    let mut g = EGraph::new(width);
+    if let Err(e) = g.compile_rules(&roots, &rules) {
+        return EgOutcome::Unsupported { reason: format!("EGGCORE rule compile failed: {e}") };
+    }
+    if g.insert_tree(&ea).is_err() || g.insert_tree(&eb).is_err() {
+        return EgOutcome::Unsupported {
+            reason: "expression uses an op EGGCORE/prover does not model".into(),
+        };
+    }
+    if g.rows() > caps.max_nodes {
+        return EgOutcome::Capped {
+            reason: format!("node budget {} exceeded on insert (nodes={})", caps.max_nodes, g.rows()),
+        };
+    }
+    if caps.max_iters == 0 {
+        return EgOutcome::Capped { reason: "iteration budget 0 exceeded".into() };
+    }
+    if Instant::now() >= obs_deadline {
+        return EgOutcome::Capped {
+            reason: format!("observable wall-clock budget {}ms exceeded", caps.observable_ms),
+        };
+    }
+    // Run one bounded saturation pass at a time and stop as soon as the two
+    // roots share an e-class. A proof needs only e-class equality; continuing
+    // to fixpoint after equality can only grow the graph.
+    let mut total_apps = 0u64;
+    let mut total_iters = 0u32;
+    for _ in 0..caps.max_iters {
+        if Instant::now() >= obs_deadline {
+            return EgOutcome::Capped {
+                reason: format!("observable wall-clock budget {}ms exceeded", caps.observable_ms),
+            };
+        }
+        let sat = g.saturate_bounded(obs_deadline, 1, caps.max_nodes);
+        total_apps += sat.rule_applications;
+        total_iters += sat.iterations;
+        if sat.capped {
+            return EgOutcome::Capped {
+                reason: format!(
+                    "{} after {} iterations (nodes={})",
+                    sat.reason.unwrap_or_else(|| "budget hit".into()),
+                    total_iters,
+                    sat.nodes
+                ),
+            };
+        }
+        if let (Some(x), Some(y)) = (g.lookup_class(&ea), g.lookup_class(&eb)) {
+            if x == y {
+                return EgOutcome::Proved { rules_applied: total_apps, iterations: total_iters };
+            }
+        }
+        if sat.iterations == 0 {
+            return EgOutcome::NotProved;
+        }
+    }
+    EgOutcome::Capped {
+        reason: format!("iteration budget {} exceeded (nodes={})", caps.max_iters, g.rows()),
     }
 }
 
@@ -1332,6 +1689,22 @@ pub fn render_pair_text(left: &VdgModule, right: &VdgModule, r: &TierReport) -> 
     let _ = writeln!(s, "    unmatched: left_only_roots={} right_only_roots={}", r.int_unmatched_left, r.int_unmatched_right);
     let _ = writeln!(
         s,
+        "  TIER 1 egraph/vdp: egraph_proved={} egraph_capped={} vdp_proved={} vdp_bounded={} refuted={} inconclusive={}",
+        r.int_egraph_proved,
+        r.int_egraph_capped,
+        r.int_vdp_proved,
+        r.int_vdp_bounded,
+        r.int_pairs_refuted,
+        r.int_pairs_inconclusive
+    );
+    if !r.egraph_root_rules.is_empty() {
+        let _ = writeln!(s, "  EGRAPH RULES APPLIED PER PROVED ROOT:");
+        for x in &r.egraph_root_rules {
+            let _ = writeln!(s, "    {} rules_applied={} iterations={}", x.node, x.rules_applied, x.iterations);
+        }
+    }
+    let _ = writeln!(
+        s,
         "  TIER 2 IEEE-754/Q32.32 op-isomorphism: isomorphic={} divergent={} (f32={} f64={} q32={}) unmatched={}",
         pct(r.fp_isomorphic, r.fp_pairs_total),
         r.fp_divergent,
@@ -1376,12 +1749,25 @@ pub fn render_json(left: &VdgModule, right: Option<&VdgModule>, rep: Option<&Tie
         let _ = writeln!(s, "    \"functions_compared\": {},", r.functions_compared);
         let _ = writeln!(s, "    \"functions_left_only\": {},", r.functions_left_only);
         let _ = writeln!(s, "    \"functions_right_only\": {},", r.functions_right_only);
-        let _ = writeln!(s, "    \"tier1\": {{\"pairs_total\": {}, \"proved\": {}, \"bounded\": {}, \"refuted\": {}, \"inconclusive\": {}, \"egg_eclass_proved\": {}, \"unmatched_left\": {}, \"unmatched_right\": {}, \"pct_proved\": {:.4}}},",
-            r.int_pairs_total, r.int_pairs_proved, r.int_pairs_bounded, r.int_pairs_refuted, r.int_pairs_inconclusive, r.int_egg_eclass_proved, r.int_unmatched_left, r.int_unmatched_right, r.int_pct());
+        let roots_json: Vec<String> = r
+            .egraph_root_rules
+            .iter()
+            .map(|x| {
+                format!(
+                    "{{\"node\": {}, \"rules_applied\": {}, \"iterations\": {}}}",
+                    jstr(&x.node), x.rules_applied, x.iterations
+                )
+            })
+            .collect();
+        let _ = writeln!(s, "    \"tier1\": {{\"pairs_total\": {}, \"proved\": {}, \"bounded\": {}, \"refuted\": {}, \"inconclusive\": {}, \"egg_eclass_proved\": {}, \"unmatched_left\": {}, \"unmatched_right\": {}, \"pct_proved\": {:.4}, \"egraph_proved\": {}, \"egraph_capped\": {}, \"vdp_proved\": {}, \"vdp_bounded\": {}, \"rules_per_proved_root\": [{}]}},",
+            r.int_pairs_total, r.int_pairs_proved, r.int_pairs_bounded, r.int_pairs_refuted, r.int_pairs_inconclusive, r.int_egg_eclass_proved, r.int_unmatched_left, r.int_unmatched_right, r.int_pct(),
+            r.int_egraph_proved, r.int_egraph_capped, r.int_vdp_proved, r.int_vdp_bounded, roots_json.join(", "));
         let _ = writeln!(s, "    \"tier2\": {{\"pairs_total\": {}, \"isomorphic\": {}, \"divergent\": {}, \"f32_divergent\": {}, \"f64_divergent\": {}, \"q32_divergent\": {}, \"unmatched_left\": {}, \"unmatched_right\": {}, \"pct_isomorphic\": {:.4}}},",
             r.fp_pairs_total, r.fp_isomorphic, r.fp_divergent, r.fp_f32_divergent, r.fp_f64_divergent, r.fp_q32_divergent, r.fp_unmatched_left, r.fp_unmatched_right, r.fp_pct());
         let _ = writeln!(s, "    \"tier3\": {{\"tokens_left\": {}, \"tokens_right\": {}, \"pairs_total\": {}, \"order_matched\": {}, \"functions_divergent\": {}, \"store_order_mismatch\": {}, \"rng_order_mismatch\": {}, \"ui_order_mismatch\": {}, \"pct_matched\": {:.4}}},",
             r.effect_tokens_left, r.effect_tokens_right, r.effect_pairs_total, r.effect_order_matched, r.effect_functions_divergent, r.store_order_mismatch, r.rng_order_mismatch, r.ui_order_mismatch, r.effect_pct());
+        let _ = writeln!(s, "    \"egraph_proved\": {}, \"egraph_capped\": {}, \"vdp_proved\": {}, \"vdp_bounded\": {}, \"refuted\": {}, \"inconclusive\": {},",
+            r.int_egraph_proved, r.int_egraph_capped, r.int_vdp_proved, r.int_vdp_bounded, r.int_pairs_refuted, r.int_pairs_inconclusive);
         let _ = writeln!(s, "    \"mismatches\": {}, \"unproved\": {},", r.mismatches(), r.unproved());
         let _ = writeln!(s, "    \"mappings\": [");
         for (i, m) in r.mappings.iter().enumerate() {
@@ -1400,9 +1786,9 @@ pub fn render_json(left: &VdgModule, right: Option<&VdgModule>, rep: Option<&Tie
             let t = &fr.report;
             let comma = if i + 1 == rows.len() { "" } else { "," };
             let _ = writeln!(s,
-                "    {{\"fn\": {}, \"left\": {}, \"right\": {}, \"tier1\": {{\"pairs_total\": {}, \"proved\": {}, \"bounded\": {}, \"refuted\": {}, \"inconclusive\": {}, \"unmatched_left\": {}, \"unmatched_right\": {}}}, \"tier2\": {{\"pairs_total\": {}, \"isomorphic\": {}, \"divergent\": {}, \"unmatched_left\": {}, \"unmatched_right\": {}}}, \"tier3\": {{\"pairs_total\": {}, \"order_matched\": {}, \"functions_divergent\": {}, \"store_order_mismatch\": {}, \"rng_order_mismatch\": {}, \"ui_order_mismatch\": {}}}, \"mismatches\": {}, \"unproved\": {}, \"mappings\": {}}}{}",
+                "    {{\"fn\": {}, \"left\": {}, \"right\": {}, \"tier1\": {{\"pairs_total\": {}, \"proved\": {}, \"bounded\": {}, \"refuted\": {}, \"inconclusive\": {}, \"unmatched_left\": {}, \"unmatched_right\": {}, \"egraph_proved\": {}, \"egraph_capped\": {}, \"vdp_proved\": {}, \"vdp_bounded\": {}}}, \"tier2\": {{\"pairs_total\": {}, \"isomorphic\": {}, \"divergent\": {}, \"unmatched_left\": {}, \"unmatched_right\": {}}}, \"tier3\": {{\"pairs_total\": {}, \"order_matched\": {}, \"functions_divergent\": {}, \"store_order_mismatch\": {}, \"rng_order_mismatch\": {}, \"ui_order_mismatch\": {}}}, \"mismatches\": {}, \"unproved\": {}, \"mappings\": {}}}{}",
                 jstr(&fr.name), fr.present_left, fr.present_right,
-                t.int_pairs_total, t.int_pairs_proved, t.int_pairs_bounded, t.int_pairs_refuted, t.int_pairs_inconclusive, t.int_unmatched_left, t.int_unmatched_right,
+                t.int_pairs_total, t.int_pairs_proved, t.int_pairs_bounded, t.int_pairs_refuted, t.int_pairs_inconclusive, t.int_unmatched_left, t.int_unmatched_right, t.int_egraph_proved, t.int_egraph_capped, t.int_vdp_proved, t.int_vdp_bounded,
                 t.fp_pairs_total, t.fp_isomorphic, t.fp_divergent, t.fp_unmatched_left, t.fp_unmatched_right,
                 t.effect_pairs_total, t.effect_order_matched, t.effect_functions_divergent, t.store_order_mismatch, t.rng_order_mismatch, t.ui_order_mismatch,
                 t.mismatches(), t.unproved(), t.mappings.len(), comma);
@@ -1432,22 +1818,137 @@ fn module_json(m: &VdgModule) -> String {
 mod tests {
     use super::*;
 
+    fn t_root(expr: SExpr, width: u32, domain: EgDomain) -> IntRoot {
+        let nodes = expr.node_count();
+        IntRoot { expr, width, nodes, node_key: "test@b0.store".into(), domain }
+    }
+    fn t_caps() -> EgCaps {
+        EGRAPH_CAPS
+    }
+    fn t_prove(a: &IntRoot, b: &IntRoot, caps: EgCaps) -> EgOutcome {
+        let mut leaves = BTreeSet::new();
+        a.expr.collect_leaves(&mut leaves);
+        b.expr.collect_leaves(&mut leaves);
+        let lm: HashMap<String, u32> = leaves.into_iter().enumerate().map(|(i, k)| (k, i as u32)).collect();
+        let deadline = Instant::now() + Duration::from_millis(caps.module_ms.max(1));
+        egraph_prove_pair(a, b, &lm, &caps, deadline)
+    }
+
     #[test]
     fn eggs_prove_add_commutativity_and_refute_reassociation() {
         let leaf = |s: &str| SExpr::Leaf(s.into());
         let a = SExpr::Add(Box::new(leaf("a")), Box::new(leaf("b")));
         let b = SExpr::Add(Box::new(leaf("b")), Box::new(leaf("a")));
-        let mut lm = HashMap::new();
-        lm.insert("a".into(), 0);
-        lm.insert("b".into(), 1);
-        let ea = a.to_egg(&lm).unwrap();
-        let eb = b.to_egg(&lm).unwrap();
-        assert!(egg_eclass_equal(&ea, &eb));
-        // (a + b) + c  vs  a + (b + c): egg axioms associate, so these are
-        // equal for wrapping ints; subtraction order is the refutable case.
+        assert!(matches!(t_prove(&t_root(a, 32, EgDomain::Int), &t_root(b, 32, EgDomain::Int), t_caps()), EgOutcome::Proved { .. }));
+        // (a + b) + c  vs  a + (b + c): associativity holds for wrapping ints.
+        let l = SExpr::Add(Box::new(SExpr::Add(Box::new(leaf("a")), Box::new(leaf("b")))), Box::new(leaf("c")));
+        let r = SExpr::Add(Box::new(leaf("a")), Box::new(SExpr::Add(Box::new(leaf("b")), Box::new(leaf("c")))));
+        assert!(matches!(t_prove(&t_root(l, 32, EgDomain::Int), &t_root(r, 32, EgDomain::Int), t_caps()), EgOutcome::Proved { .. }));
+        // subtraction order is not equivalent
         let c = SExpr::Sub(Box::new(leaf("a")), Box::new(leaf("b")));
         let d = SExpr::Sub(Box::new(leaf("b")), Box::new(leaf("a")));
-        assert!(!egg_eclass_equal(&c.to_egg(&lm).unwrap(), &d.to_egg(&lm).unwrap()));
+        assert!(matches!(t_prove(&t_root(c, 32, EgDomain::Int), &t_root(d, 32, EgDomain::Int), t_caps()), EgOutcome::NotProved));
+    }
+
+    #[test]
+    fn eggs_prove_e10_rules_distributivity_shift_mask() {
+        let leaf = |s: &str| SExpr::Leaf(s.into());
+        let c = |v: &str| SExpr::Const { v: v.into(), bits: 32 };
+        // a * (b + c) == a*b + a*c (forward distributivity)
+        let l = SExpr::Mul(Box::new(leaf("a")), Box::new(SExpr::Add(Box::new(leaf("b")), Box::new(leaf("c")))));
+        let r = SExpr::Add(
+            Box::new(SExpr::Mul(Box::new(leaf("a")), Box::new(leaf("b")))),
+            Box::new(SExpr::Mul(Box::new(leaf("a")), Box::new(leaf("c")))),
+        );
+        match t_prove(&t_root(l, 32, EgDomain::Int), &t_root(r, 32, EgDomain::Int), t_caps()) {
+            EgOutcome::Proved { rules_applied, .. } => assert!(rules_applied > 0, "rules applied must be counted"),
+            other => panic!("distributivity must be egraph-proved: {other:?}"),
+        }
+        // a << 3 == a * 8
+        let sh = SExpr::Shl(Box::new(leaf("a")), Box::new(c("3")));
+        let m = SExpr::Mul(Box::new(leaf("a")), Box::new(c("8")));
+        assert!(matches!(t_prove(&t_root(sh, 32, EgDomain::Int), &t_root(m, 32, EgDomain::Int), t_caps()), EgOutcome::Proved { .. }));
+        // (a | b) & 255 == (a & 255) | (b & 255)
+        let m255 = || c("255");
+        let l = SExpr::And(
+            Box::new(SExpr::Or(Box::new(leaf("a")), Box::new(leaf("b")))),
+            Box::new(m255()),
+        );
+        let r = SExpr::Or(
+            Box::new(SExpr::And(Box::new(leaf("a")), Box::new(m255()))),
+            Box::new(SExpr::And(Box::new(leaf("b")), Box::new(m255()))),
+        );
+        match t_prove(&t_root(l, 32, EgDomain::Int), &t_root(r, 32, EgDomain::Int), t_caps()) {
+            EgOutcome::Proved { .. } => {}
+            other => panic!("mask distribution must be egraph-proved: {other:?}"),
+        }
+        // select normalization: sel(x, a, a) == a
+        let sel_l = eg_sel(eg_var(0), eg_var(1), eg_var(1));
+        let sel_r = eg_var(1);
+        let roots = [
+            RootInput { id: "left".into(), tree: sel_l.clone() },
+            RootInput { id: "right".into(), tree: sel_r.clone() },
+        ];
+        let mut g = EGraph::new(32);
+        g.compile_rules(&roots, &e10_egraph_rules(&sel_l, &sel_r, 32)).unwrap();
+        g.insert_tree(&sel_l).unwrap();
+        g.insert_tree(&sel_r).unwrap();
+        let sat = g.saturate_bounded(Instant::now() + Duration::from_millis(100), 4, 128);
+        assert!(!sat.capped, "select normalization should saturate cleanly: {sat:?}");
+        assert_eq!(g.lookup_class(&sel_l), g.lookup_class(&sel_r), "sel(c,a,a) must union with a");
+    }
+
+    #[test]
+    fn egraph_rejects_float_and_q24_8_roots() {
+        let leaf = |s: &str| SExpr::Leaf(s.into());
+        let expr = || SExpr::Add(Box::new(leaf("a")), Box::new(leaf("b")));
+        for dom in [EgDomain::Float32, EgDomain::Float64, EgDomain::Q24_8] {
+            let a = t_root(expr(), 32, dom);
+            let b = t_root(expr(), 32, EgDomain::Int);
+            let before = a.expr.render();
+            match t_prove(&a, &b, t_caps()) {
+                EgOutcome::Rejected { reason } => {
+                    assert!(reason.contains("integer/boolean"), "rejection must name the guard: {reason}");
+                    assert!(reason.contains(dom.name()), "rejection must name the domain {}: {reason}", dom.name());
+                }
+                other => panic!("{} root must be rejected, not rewritten: {other:?}", dom.name()),
+            }
+            assert_eq!(a.expr.render(), before, "rejected root must not be rewritten");
+            assert!(!dom.algebraic_allowed());
+        }
+        assert!(EgDomain::Int.algebraic_allowed());
+        assert!(EgDomain::Bool.algebraic_allowed());
+    }
+
+    #[test]
+    fn egraph_hard_caps_hit_on_huge_expression() {
+        let leaf = |s: &str| SExpr::Leaf(s.into());
+        // 300 nested additions = 601 tree nodes > 512 node budget.
+        let mut huge = leaf("x");
+        for _ in 0..300 {
+            huge = SExpr::Add(Box::new(huge), Box::new(SExpr::Const { v: "1".into(), bits: 32 }));
+        }
+        let a = t_root(huge, 32, EgDomain::Int);
+        let b = t_root(SExpr::Add(Box::new(leaf("x")), Box::new(SExpr::Const { v: "300".into(), bits: 32 })), 32, EgDomain::Int);
+        match t_prove(&a, &b, t_caps()) {
+            EgOutcome::Capped { reason } => assert!(reason.contains("node budget"), "node cap reason: {reason}"),
+            other => panic!("huge expression must hit node budget cap: {other:?}"),
+        }
+        // Iteration cap.
+        let small_a = t_root(SExpr::Add(Box::new(leaf("a")), Box::new(leaf("b"))), 32, EgDomain::Int);
+        let small_b = t_root(SExpr::Add(Box::new(leaf("b")), Box::new(leaf("a"))), 32, EgDomain::Int);
+        let mut caps = t_caps();
+        caps.max_iters = 0;
+        match t_prove(&small_a, &small_b, caps) {
+            EgOutcome::Capped { reason } => assert!(reason.contains("iteration budget"), "iteration cap reason: {reason}"),
+            other => panic!("zero iteration cap must cap: {other:?}"),
+        }
+        // Module wall-clock cap.
+        let lm = HashMap::new();
+        match egraph_prove_pair(&small_a, &small_b, &lm, &t_caps(), Instant::now()) {
+            EgOutcome::Capped { reason } => assert!(reason.contains("module wall-clock"), "module cap reason: {reason}"),
+            other => panic!("expired module deadline must cap: {other:?}"),
+        }
     }
 
     #[test]
