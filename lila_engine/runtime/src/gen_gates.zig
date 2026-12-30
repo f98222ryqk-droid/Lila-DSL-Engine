@@ -17,7 +17,7 @@
 //   runtime/src/gen_gates.zig                    the Zig gate harness
 //   runtime/src/gen_host_abi.zig                 the host ABI registry + export pins
 //
-// SPEC_HASH 0xa1a8e9aa0835a304 — FNV-1a over the spec's canonical form; the SAME
+// SPEC_HASH 0x99bcb084393ba0e5 — FNV-1a over the spec's canonical form; the SAME
 // constant is stamped into every artifact and cross-pinned by the gates.
 // SYNTHESIZED GATE HARNESS (R3). Imported by test_render_gen.zig's
 // unnamed test block — the render gate runs these beside RG1-RG7.
@@ -148,7 +148,7 @@ test "SPEC-5: SPEC_HASH is the Rust registry's hash (the shared pin)" {
     // the literal below is generated FROM the same hash that stamped
     // compiler/src/gen_spec_registry.rs; gen_spec_gates.rs re-reads the
     // Zig file off disk — both directions covered, one source of truth
-    try testing.expectEqual(@as(u64, 0xa1a8e9aa0835a304), reg.SPEC_HASH);
+    try testing.expectEqual(@as(u64, 0x99bcb084393ba0e5), reg.SPEC_HASH);
 }
 
 test "SPEC-6: the style-node and opcode routing tables are the spec's" {

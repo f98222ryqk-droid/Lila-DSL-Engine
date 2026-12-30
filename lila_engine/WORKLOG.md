@@ -4817,3 +4817,92 @@ Heavy gate note: the first `test_turbo_rush_full.sh` run was interrupted by a Cl
   export checks PASS=34 FAIL=0; test_e10_3b PASS=5 FAIL=0 + sabotage rc=1;
   test_vdg_gate unchanged PASS=21 FAIL=1 (known stale Turbo Rush pin only).
   Not merged; awaiting accept.
+
+## E10.3c — v21 default wire + lossless legacy lift
+
+Branch `agent/E10.3c`; one atomic commit; not merged.
+
+- Spec `[[wire_version]] latest version=21 legacy=1..20`, generated constants
+  `WIRE_VERSION_LATEST/LEGACY_MIN/LEGACY_MAX` in both Rust and Zig registries
+  through normal `cargo build`; generated SPEC_HASH moved to
+  `99bcb084393ba0e5`.
+- Compiler default is v21 for every new cart. Native v21 keeps the v20 layout,
+  sets flags bit 10, and appends an always-last storage-width trailer:
+  `[n u16][tf u16, width u8]*` (width bit7 signed, bits0..6 = 8/16/32/64).
+  Missing slots mean full-width 64-bit fallback.
+- `lib.rs` runs `opt::q32_storage::plan_module` on the verified SSA module
+  before codegen and passes slot widths to the emitter. Probe samples:
+  narrowable 2-slot sample widths `0x08,0x08` (unsigned 8); unproven math-fn
+  sample `0xc0,0xc0` (signed 64 fallback). `demo/micro.lila` builds native v21:
+  159 B, flags `0x0400`, 0 planned slots (2-byte trailer).
+- Lossless v1..v20 lift `libyte::upgrade_to_v21`: 8-byte wrapper
+  `LIBY u16 21 u16 0x8000` + exact original cart bytes. `loader.zig` unwraps
+  and runs the original parser; widens bit-8 tamper law to `ver>=16` floor so
+  v21 can carry locale + v21 trailer; allows ver 21; enforces bit10 floor.
+- Round-trip/run proof (`scripts/test_e10_3c.sh`): all 348 committed old carts
+  (versions 1,5,6,7,13,18,20) lift with +8 B; runner exit code, `  frame `
+  draw/report lines, and exact LIR2 movie bytes match for all 348 (0 mismatch;
+  345 rc0, 3 invalid fixtures identical failures).
+- Honest size/speed effect: no reduction. Native v21 adds 2+3*slots bytes
+  (+2 B micro, +8 B for 2-slot samples); old-cart lift +8 B. Runtime speed
+  effect 0 and runtime memory 0 because loader only validates widths; VM cell
+  packing stays legacy (no speedup claim). State/goldens zero drift.
+- Tests: default bump changed 47 version assertions in `main.rs` and one
+  header check in `lib.rs` to v21. Math-inline byte-identity test compares the
+  executable prefix before the 8-byte trailer (planner metadata differs by
+  inline provenance; executable bytes and state unchanged).
+- Gate clean PASS=6 FAIL=0. Sabotage: `bad-width` caught rc=1 mismatches=2;
+  `bad-lift` naive version bump without wrapper diverged runner rc 0->1.
+  Gate exits 1 when both caught.
+- Full battery: cargo test 474 lib + 195 bin pass (2 ignored); state 90/90 +
+  9/9; fp PASS; render ALL GREEN 26/26; freeze 124 zero drift; vdg PASS=21
+  FAIL=1 known stale Turbo Rush pin. Export --checks-only PASS=33 FAIL=1:
+  the sole failure is the existing pinned default Wasm assertion at
+  `scripts/test_export.sh:138` (new rebuilt `web/lila.wasm` 1,194,120 B
+  `f6031f79...` vs pin 1,179,195 B `dc634d66...`, required by the loader
+  change). Pin left untouched per rule; all functional export checks pass.
+- Old standalone `test_e10_3b.sh` default-path grep is superseded (planner now
+  wired); left untouched. No three-strike failures.
+
+## E10.3c revision — opt-in switch, measured Wasm budget, default artifact restored
+
+Supersedes the "v21 default" and export-failure notes above.
+
+- Measured the 14,925 B Wasm difference with controlled rebuilds. The earlier
+  commit had rebuilt and replaced tracked prebuilt binaries, which the slice
+  must not do. Restored `runtime/runner`, `runtime/wasm.wasm` and
+  `web/lila.wasm` to parent `30376af` bytes.
+- Clean rebuilds with the same Zig/toolchain:
+  - committed pinned `web/lila.wasm`: 1,179,195 B SHA `dc634d66...`
+  - pristine rebuild of parent source (`30376af`): 1,193,786 B SHA `7fc2ce4d...`
+    (+14,591 B; +22 funcs, +18 types, +14,280 B code, +152 B data, +119 B
+    exports — pre-existing source-vs-prebuilt gap, not E10.3c code)
+  - parent + legacy-lift wrapper only: 1,193,886 B (+100 B)
+  - parent + allow v21 + header gates: 1,193,853 B (+67 B; allow-21 alone +0)
+  - parent + wrapper + header gates: 1,193,953 B
+  - parent + all E10.3c loader changes: 1,194,120 B SHA `f6031f79...`
+    (+334 B total on top of pristine parent; all in Wasm code section:
+    wrapper +100, header gates +67, width-trailer parser +167)
+  - v21 compiler emission path is host Rust: 0 B in `lila.wasm`.
+  - Earlier 14,925 B = 14,591 B pre-existing rebuild gap + 334 B E10.3c.
+- v21 emission is now opt-in: `LILA_WIRE_V21=1` (true/yes/on). Off by default,
+  so ordinary builds take `emitted_version` legacy path (v1..v20), do not call
+  the Q32.32 planner, and do not write the v21 trailer/flag. Restored old
+  version-assertion unit tests (`main.rs` unchanged from parent; lib.rs drawq
+  check back to 18).
+- Legacy lift stays always on in `loader.zig` source. Gate builds a temporary
+  new-loader runner in `$TMP` (tracked prebuilts untouched) for switch-on
+  proofs.
+- Default mode verified: pinned `web/lila.wasm`/`runtime/wasm.wasm` 1,179,195 B
+  `dc634d66...`, `runtime/runner` 14,792,600 B `08aa9997...`, micro default
+  138 B v1 flags 0x0000, `test_export.sh --checks-only` PASS=34 FAIL=0 with pin
+  untouched.
+- Switch-on gate (`scripts/test_e10_3c.sh`): PASS=6 FAIL=0 covering both modes:
+  spec/generated wire 21 + probe widths; native v21 micro runs; 348/348 old
+  cart round-trip equal with +8 B wrapper; default pinned artifact + export;
+  goldens 124 zero drift. Sabotage: bad-width rc=1 mismatches=2; bad-lift
+  runner rc 0->1; gate exits 1 when both caught.
+- Full battery on branch after switch: cargo test 474 lib + 195 bin pass
+  (2 ignored); state 90/90 + 9/9; fp PASS; render ALL GREEN 26/26 (restored);
+  freeze 124 zero drift; export PASS=34 FAIL=0; vdg PASS=21 FAIL=1 known stale
+  Turbo Rush pin. No prebuilt binaries changed from parent. No three-strike.

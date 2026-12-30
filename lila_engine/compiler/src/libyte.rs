@@ -75,7 +75,27 @@ pub struct EmitResult {
 /// Everything else v17 adds (break/continue/ternary/switch/min/max/clamp/
 /// lerp/2-D arrays/includes) lowers to v1..v3 opcodes, so games that don't
 /// use the new opcodes keep their exact legacy bytes.
+/// E10.3c: v21 emission is OPT-IN. Set `LILA_WIRE_V21=1` (or true/yes/on)
+/// to emit v21; an ordinary build with the switch off stays on the legacy
+/// feature-driven wire versions v1..v20 and keeps the shipped artifact
+/// unchanged. Reading old carts and the lossless lift stay always on.
+pub fn wire_v21_enabled() -> bool {
+    std::env::var("LILA_WIRE_V21")
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+        .unwrap_or(false)
+}
+
 pub fn emitted_version(ctx: &Ctx, fsm_tables: &[Vec<u8>], has_parallel: bool, code: Option<&Code>) -> u16 {
+    if wire_v21_enabled() {
+        crate::gen_spec_registry::WIRE_VERSION_LATEST
+    } else {
+        legacy_feature_version(ctx, fsm_tables, has_parallel, code)
+    }
+}
+
+/// The pre-v21 feature-driven version floor (v1..v20). Kept verbatim so the
+/// existing v1..v20 contract stays documented and source-pinned.
+pub fn legacy_feature_version(ctx: &Ctx, fsm_tables: &[Vec<u8>], has_parallel: bool, code: Option<&Code>) -> u16 {
     // v78 OPT_RENDER STAGED-B (v79's token arity): v18 = any drawq call.
     // The .libyte gains the DRAWQ slot-table trailer (flags bit 9, the LAST
     // trailer after the asset trailer: [n_slots u8][per slot: kind u8 |
@@ -311,7 +331,19 @@ fn legacy_version(ctx: &Ctx) -> u16 {
     if has_v2 { 2 } else { 1 }
 }
 
-pub fn emit(ctx: &Ctx, code: &Code, fsm_tables: &[Vec<u8>], par_groups: &[Vec<u16>]) -> EmitResult {
+/// E10.3c wire encoding for one planned storage width: bit 7 = signed,
+/// bits 0..6 = 8/16/32/64.
+pub fn encode_storage_width(w: crate::opt::q32_storage::StorageWidth) -> u8 {
+    (if w.signed { 0x80 } else { 0 }) | (w.bits & 0x7f)
+}
+
+pub fn emit(
+    ctx: &Ctx,
+    code: &Code,
+    fsm_tables: &[Vec<u8>],
+    par_groups: &[Vec<u16>],
+    storage_widths: &[(u16, u8)],
+) -> EmitResult {
     let mut w = Bw::new();
 
     // ---- header ----
@@ -371,6 +403,10 @@ pub fn emit(ctx: &Ctx, code: &Code, fsm_tables: &[Vec<u8>], par_groups: &[Vec<u1
     // a render/style declaration alone stays zero bytes (the sdf posture).
     let has_drawq = code.instrs.iter().any(|i| i.op == crate::codegen::OP_DRAWQ || i.op == crate::codegen::OP_DRAWQ_OBOX || i.op == crate::codegen::OP_DRAWQ_TMESH || i.op == crate::codegen::OP_DRAWQ_TERRAIN || i.op == crate::codegen::OP_DRAWQ_LIGHT || i.op == crate::codegen::OP_DRAWQ_SPOT || i.op == crate::codegen::OP_DRAWQ_SUN);
     if has_drawq { flags |= 512; }
+    // bit 10: E10.3c v21 storage-width trailer (always present on native v21;
+    // the lossless legacy wrapper uses bit 15 and carries an embedded v1..v20
+    // cart instead). The loader enforces ver >= 21 <=> bit 10.
+    if ver >= 21 { flags |= 1024; }
     w.u16(flags);
     w.u16(ctx.game.width as u16);
     w.u16(ctx.game.height as u16);
@@ -1003,6 +1039,19 @@ pub fn emit(ctx: &Ctx, code: &Code, fsm_tables: &[Vec<u8>], par_groups: &[Vec<u1
         }
     }
 
+    // ---- E10.3c v21 STORAGE-WIDTH TRAILER (flags bit 10, ALWAYS present) ----
+    // [n_slots u16] then per Q32.32 storage slot [tf u16][width u8]. Width
+    // byte: bit 7 signed, bits 0..6 = 8/16/32/64. Missing slots mean the
+    // lossless full-width 64-bit fallback. The planner output is carried
+    // verbatim; a range that cannot be proven stays at 64 bits.
+    if ver >= 21 {
+        w.u16(storage_widths.len() as u16);
+        for (tf, width) in storage_widths {
+            w.u16(*tf);
+            w.u8(*width);
+        }
+    }
+
     EmitResult {
         bytes: w.buf,
         code_uncompressed: uncompressed,
@@ -1015,4 +1064,36 @@ pub fn emit(ctx: &Ctx, code: &Code, fsm_tables: &[Vec<u8>], par_groups: &[Vec<u1
 fn w_str8(w: &mut Bw, s: &str) {
     w.u8(s.len() as u8);
     w.bytes(s.as_bytes());
+}
+
+/// E10.3c: lossless legacy lift. A v1..v20 cart is wrapped in a v21 envelope
+/// (`LIBY` + u16 21 + u16 0x8000) followed by the exact original cart bytes.
+/// The loader unwraps and runs the original parser, so every draw, state byte
+/// and report value stays identical. Cost is 8 bytes on the lifted cart.
+pub const V21_LEGACY_WRAPPER_FLAG: u16 = 0x8000;
+
+pub fn upgrade_to_v21(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    if bytes.len() < 8 || &bytes[0..4] != b"LIBY" {
+        return Err("not a .libyte cart".into());
+    }
+    let ver = u16::from_le_bytes([bytes[4], bytes[5]]);
+    let min = crate::gen_spec_registry::WIRE_VERSION_LEGACY_MIN;
+    let max = crate::gen_spec_registry::WIRE_VERSION_LEGACY_MAX;
+    if ver < min || ver > max {
+        return Err(format!("legacy lift expects v{}..v{}, got v{}", min, max, ver));
+    }
+    let latest = crate::gen_spec_registry::WIRE_VERSION_LATEST;
+    let mut out = Vec::with_capacity(bytes.len() + 8);
+    out.extend_from_slice(b"LIBY");
+    out.extend_from_slice(&latest.to_le_bytes());
+    out.extend_from_slice(&V21_LEGACY_WRAPPER_FLAG.to_le_bytes());
+    out.extend_from_slice(bytes);
+    Ok(out)
+}
+
+pub fn is_v21_legacy_wrapper(bytes: &[u8]) -> bool {
+    bytes.len() >= 8
+        && &bytes[0..4] == b"LIBY"
+        && u16::from_le_bytes([bytes[4], bytes[5]]) == crate::gen_spec_registry::WIRE_VERSION_LATEST
+        && u16::from_le_bytes([bytes[6], bytes[7]]) == V21_LEGACY_WRAPPER_FLAG
 }

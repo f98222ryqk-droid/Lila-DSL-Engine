@@ -119,6 +119,13 @@ pub fn load(blob: []const u8) i32 {
 }
 
 fn loadInner(blob: []const u8) i32 {
+    // E10.3c v21 LEGACY WRAPPER: [LIBY][u16 21][u16 0x8000] + exact original
+    // v1..v20 cart. Unwrap and run the original parser — the lossless lift.
+    if (blob.len >= 8 and std.mem.eql(u8, blob[0..4], "LIBY")) {
+        const pv: u16 = @as(u16, blob[4]) | (@as(u16, blob[5]) << 8);
+        const pf: u16 = @as(u16, blob[6]) | (@as(u16, blob[7]) << 8);
+        if (pv == 21 and pf == 0x8000) return loadInner(blob[8..]);
+    }
     // reset engine-global state
     c.n_tfs = 0; c.n_entities = 0; c.n_fns = 0; c.n_tables = 0; c.n_scenes = 0;
     c.n_sprites = 0; c.n_tracks = 0; c.n_sfx = 0; c.n_anims = 0; c.n_texts = 0;
@@ -222,7 +229,7 @@ fn loadInner(blob: []const u8) i32 {
     // rejects the header loudly instead of parsing the cart with the
     // variants silently missing (every locale-1+ draw would strand on the
     // default string — the same silent-data-loss class, one domain down).
-    if (ver != 1 and ver != 2 and ver != 3 and ver != 4 and ver != 5 and ver != 6 and ver != 7 and ver != 8 and ver != 9 and ver != 10 and ver != 11 and ver != 12 and ver != 13 and ver != 14 and ver != 15 and ver != 16 and ver != 18 and ver != 19 and ver != 20) return c.ERR_VERSION;
+    if (ver != 1 and ver != 2 and ver != 3 and ver != 4 and ver != 5 and ver != 6 and ver != 7 and ver != 8 and ver != 9 and ver != 10 and ver != 11 and ver != 12 and ver != 13 and ver != 14 and ver != 15 and ver != 16 and ver != 18 and ver != 19 and ver != 20 and ver != 21) return c.ERR_VERSION;
     // v79: ver 17 is REFUSED ON SIGHT — the retired v78 5-pop drawq arity.
     // A v17 cart would MISEXECUTE on this runtime (five pops against the
     // leaf's six: the stack desyncs and every row after the first lands
@@ -249,7 +256,17 @@ fn loadInner(blob: []const u8) i32 {
     // trailer's bytes would be misparsed as entity-schema bytes (or,
     // tampered down with the bit cleared, stranded as orphans the
     // trailing-consumption gate rejects). One law, three fires.
-    if ((ver == 16) != ((flags & 256) != 0)) return c.ERR_BAD_HEADER;
+    // E10.3c note: widened from the exact `ver == 16` ceiling law to the
+    // forward-compatible floor law (bit 8 requires ver >= 16; ver 16 still
+    // requires the bit), matching the v55 bit-7 pattern so v21 can carry
+    // locale variants and other later trailers together.
+    if ((flags & 256 != 0) and ver < 16) return c.ERR_BAD_HEADER;
+    if ((flags & 256 == 0) and ver == 16) return c.ERR_BAD_HEADER;
+    // E10.3c STORAGE-WIDTH TAMPER FLOOR: bit 10 (the v21 storage-width
+    // trailer) requires ver >= 21, and a native v21 cart requires the bit
+    // (legacy wrappers were unwrapped at the top of loadInner).
+    if ((flags & 1024 != 0) and ver < 21) return c.ERR_BAD_HEADER;
+    if ((flags & 1024 == 0) and ver == 21) return c.ERR_BAD_HEADER;
     // v78 STAGED-B TAMPER FLOOR: bit 9 (the drawq slot-table trailer, the
     // LAST trailer after the asset trailer) requires ver >= 17, and a v18
     // header (the only live drawq wire — 17 is refused above) requires the
@@ -1727,6 +1744,24 @@ fn loadInner(blob: []const u8) i32 {
             caps[s] = cap;
         }
         drawq_plane.configure(kinds[0..n_slots], caps[0..n_slots], row_abi);
+    }
+
+    // E10.3c: v21 STORAGE-WIDTH TRAILER (flags bit 10, ALWAYS present) —
+    // [n_slots u16] then per slot [tf u16][width u8]. Width byte: bit 7
+    // signed, bits 0..6 = 8/16/32/64. Missing slots are the lossless
+    // full-width 64-bit fallback. Validate the shape here; runtime cell
+    // layout stays the legacy layout (no state/hash movement).
+    if (flags & 1024 != 0) {
+        const n_slots = r.u16r();
+        if (r.truncated) return c.ERR_TRUNCATED;
+        var si: u32 = 0;
+        while (si < n_slots) : (si += 1) {
+            _ = r.u16r(); // tf
+            const w = r.u8r();
+            if (r.truncated) return c.ERR_TRUNCATED;
+            const bits = w & 0x7F;
+            if (bits != 8 and bits != 16 and bits != 32 and bits != 64) return c.ERR_BAD_HEADER;
+        }
     }
 
     if (r.truncated) return c.ERR_TRUNCATED;

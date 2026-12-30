@@ -17,7 +17,7 @@
 //   runtime/src/gen_gates.zig                    the Zig gate harness
 //   runtime/src/gen_host_abi.zig                 the host ABI registry + export pins
 //
-// SPEC_HASH 0xa1a8e9aa0835a304 — FNV-1a over the spec's canonical form; the SAME
+// SPEC_HASH 0x99bcb084393ba0e5 — FNV-1a over the spec's canonical form; the SAME
 // constant is stamped into every artifact and cross-pinned by the gates.
 
 const std = @import("std");
@@ -28,9 +28,13 @@ const core = @import("core.zig"); // the interpreter-side OP_* constants (the cr
 /// FNV-1a over the spec's canonical form — the SAME constant as
 /// compiler/src/gen_spec_registry.rs (gen_spec_gates.rs reads this file
 /// off disk and compares; render_gate.sh step 0 greps both).
-pub const SPEC_HASH: u64 = 0xa1a8e9aa0835a304;
-pub const SPEC_HASH_HEX: []const u8 = "a1a8e9aa0835a304";
+pub const SPEC_HASH: u64 = 0x99bcb084393ba0e5;
+pub const SPEC_HASH_HEX: []const u8 = "99bcb084393ba0e5";
 
+// [spec/render_spec.toml:4112] wire_version latest
+pub const WIRE_VERSION_LATEST: u16 = 21;
+pub const WIRE_VERSION_LEGACY_MIN: u16 = 1;
+pub const WIRE_VERSION_LEGACY_MAX: u16 = 20;
 pub const MATH_F64_FMA: i32 = 0; // [spec/render_spec.toml:3677]
 pub const MATH_F32_MIN: i32 = 1; // [spec/render_spec.toml:3682]
 pub const MATH_F32_MAX: i32 = 2; // [spec/render_spec.toml:3687]

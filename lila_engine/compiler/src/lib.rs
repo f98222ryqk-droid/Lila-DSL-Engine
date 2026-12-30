@@ -798,6 +798,22 @@ pub fn compile_source(source: &include::Source, zig_opt_path: Option<&str>, base
     report.ast_ctx = ast_ctx_report;
     report.equiv = equiv_report;
 
+    // Slice E10.3c: plan Q32.32 storage widths once, before the SSA module is
+    // moved into codegen, ONLY when v21 emission is enabled. Unproven ranges
+    // stay at full 64-bit width; legacy carts with no verified SSA module
+    // carry no entries. An ordinary build with the switch off does no planner
+    // work and emits the exact legacy wire.
+    let storage_widths: Vec<(u16, u8)> = if libyte::wire_v21_enabled() {
+        ssa_module.as_ref().map(|m| {
+            let plan = opt::q32_storage::plan_module(m);
+            plan.slots.iter()
+                .map(|s| (s.tf as u16, libyte::encode_storage_width(s.width)))
+                .collect()
+        }).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
     // Slice 3: general TS lowering emits the hidden `__ssa_fp` /
     // `__ssa_regs` pair and is compiled straight from the VERIFIED,
     // OPTIMIZED LILA-SSA Module; legacy carts (no marker) use the legacy
@@ -828,7 +844,7 @@ pub fn compile_source(source: &include::Source, zig_opt_path: Option<&str>, base
     // v23.10: pack FIRST — the AOT artifacts stamp the packed cart's FNV-1a
     // hash so a runner can refuse to execute a linked-in AOT table against
     // any other image (whole-game builds are pinned to their exact bytes).
-    let res = libyte::emit(&ctx, &code, &fsm_tables, &par_plan);
+    let res = libyte::emit(&ctx, &code, &fsm_tables, &par_plan, &storage_widths);
     let cart_hash = fnv1a64(&res.bytes);
 
     // ---- v23.5 AOT EMIT (same Code that was packed above — zero drift) ----
