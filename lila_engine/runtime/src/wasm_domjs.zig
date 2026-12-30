@@ -116,6 +116,28 @@ fn hostPointerExport(type_ptr: i32, type_len: i32, target_ptr: i32, target_len: 
     const ptype = hostSlice(ptype_ptr, ptype_len) orelse return -3;
     return js.hostPointer(typ, target, x, y, pid, ptype);
 }
+fn liveViewportExport(w: f32, h: f32, dpr: f32) callconv(.c) i32 {
+    return js.liveViewportSet(w, h, dpr);
+}
+fn hostClickHandleExport(h: u32) callconv(.c) i32 {
+    return js.hostClickHandle(h);
+}
+fn hostPointerHandleExport(type_ptr: i32, type_len: i32, target_h: u32, x: f32, y: f32, pid: i32, ptype_ptr: i32, ptype_len: i32) callconv(.c) i32 {
+    const typ = hostSlice(type_ptr, type_len) orelse return -3;
+    const ptype = hostSlice(ptype_ptr, ptype_len) orelse return -3;
+    return js.hostPointerHandle(typ, target_h, x, y, pid, ptype);
+}
+fn hostSetValueExport(h: u32, ptr: i32, len: i32) callconv(.c) i32 {
+    const s = hostSlice(ptr, len) orelse return -3;
+    return js.hostSetValue(h, s);
+}
+fn domSnapshotBuildExport() callconv(.c) i32 { return js.domSnapshotBuild(); }
+fn domSnapshotPtrExport() callconv(.c) i32 { return js.domSnapshotPtr(); }
+fn domSnapshotLenExport() callconv(.c) i32 { return js.domSnapshotLen(); }
+fn audioEnableExport(on: i32) callconv(.c) void { js.audioEnable(on); }
+fn audioLogCountExport() callconv(.c) i32 { return js.audioLogCount(); }
+fn audioLogPtrExport() callconv(.c) i32 { return js.audioLogPtr(); }
+fn audioLogClearExport() callconv(.c) void { js.audioLogClear(); }
 
 // Slice E5: clock + host event API, present only in the DOMJS_GLREAL build.
 // The default committed wasm (web/lila_domjs.wasm) compiles this block out.
@@ -126,6 +148,19 @@ comptime {
         @export(&clockSetNextExport, .{ .name = "lila_js_clock_set_next" });
         @export(&hostClickExport, .{ .name = "lila_js_host_click" });
         @export(&hostPointerExport, .{ .name = "lila_js_host_pointer" });
+        // Slice A11: generic live host bridge (viewport, DOM tree snapshot,
+        // handle-targeted events, real WebAudio graph log), glreal only.
+        @export(&liveViewportExport, .{ .name = "lila_js_live_viewport" });
+        @export(&hostClickHandleExport, .{ .name = "lila_js_host_click_handle" });
+        @export(&hostPointerHandleExport, .{ .name = "lila_js_host_pointer_handle" });
+        @export(&hostSetValueExport, .{ .name = "lila_js_host_set_value" });
+        @export(&domSnapshotBuildExport, .{ .name = "lila_js_dom_snapshot_build" });
+        @export(&domSnapshotPtrExport, .{ .name = "lila_js_dom_snapshot_ptr" });
+        @export(&domSnapshotLenExport, .{ .name = "lila_js_dom_snapshot_len" });
+        @export(&audioEnableExport, .{ .name = "lila_js_audio_enable" });
+        @export(&audioLogCountExport, .{ .name = "lila_js_audio_log_count" });
+        @export(&audioLogPtrExport, .{ .name = "lila_js_audio_log_ptr" });
+        @export(&audioLogClearExport, .{ .name = "lila_js_audio_log_clear" });
         // E9c: real interpreter control-flow coverage (cover.zig exact site
         // counters + AFL-style map) and input-read trace, glreal only.
         @export(&coverEnableExport, .{ .name = "lila_js_cover_enable" });

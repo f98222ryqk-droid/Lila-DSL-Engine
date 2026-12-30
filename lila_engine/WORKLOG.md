@@ -4179,3 +4179,55 @@ Heavy gate note: the first `test_turbo_rush_full.sh` run was interrupted by a Cl
   `deviceMemory` behaviour; WebGPU adapter or fallback info on a real GPU;
   iOS Safari clipboard permission path (page has a fallback copy command);
   the Vercel deployment itself.
+
+## 2026-12-30 — A11 generic live browser bridge for the rebuilt transpiled cart (Agent-A)
+
+- **Goal (Sanad correction)**: the real transpiled Turbo Rush cart built from
+  the untouched `demo/turbo_rush/turbo_rush_source.html` by
+  `scripts/build_transpiled_turbo.sh` must play in a real browser through a
+  generic bridge. No game ids/text/layout/colours/sounds in the host; the
+  source HTML is untouched and the source pin
+  `b331a246c15f4bc316c4de04b0b63d3eb7fca8d5605aa6e6761b804be659b396` is unchanged.
+- **Transpiler/runtime fixes found by making the rebuilt cart render live**:
+  1. `runtime/src/dom_js.zig` `truthy()` treated builtin function values
+     (`window.AudioContext`, `window.webkitAudioContext`) as falsy (NaN bits), so
+     the program's `const Ctor = window.AudioContext || ...; if (!Ctor) return;`
+     exited before creating audio. Builtins are now truthy and `typeof` reports
+     `"function"`; real oscillators/filters/gains then start on the first gesture.
+  2. `scripts/js_front.mjs` emitted LILA unary minus on f64 (`f32((-1.0d))`,
+     `f32((-((...))))`) for Q-promoted expressions; LILA evaluated those to NaN,
+     which poisoned the projection/view matrices (index 11 = NaN) so the GL scene
+     drew nothing. Fixed in `qexpr(UnaryExpression)` to keep f64 negation
+     equivalent: `(0.0d - x)`. Rebuilt cart now renders the real 3D scene.
+  3. `scripts/js_front.mjs` RENDER_PROPS adds `overflow-x overflow-y
+     overscroll-behavior pointer-events touch-action user-select cursor` so the
+     original CSS overlay/popup rules reach the runtime DOM.
+- **Runtime live bridge (GLREAL build only)**: added exports
+  `lila_js_live_viewport`, `lila_js_host_click_handle`,
+  `lila_js_host_pointer_handle`, `lila_js_host_set_value`,
+  `lila_js_dom_snapshot_build/ptr/len`, `lila_js_audio_enable/log_count/log_ptr/log_clear`
+  in `runtime/src/wasm_domjs.zig`; `runtime/src/dom_js.zig` builds the live DOM
+  snapshot (CSS + element/`#text` DFS tree) and a fixed-size audio event log.
+- **Generic host bridge (`web/js_cart.html`, `?live=1&gl=real`)**:
+  mirrors emitted DOM nodes/CSS into real HTML over the real WebGL canvas,
+  resizes the backing store to `innerWidth * devicePixelRatio`, runs on real
+  `requestAnimationFrame` via `lila_js_clock_set_next`, drains the runtime audio
+  log to real `window.AudioContext` nodes/params, and dispatches real pointer,
+  touch and key events to the program's own listeners. No game-specific code.
+- **Legacy pins kept untouched**: the old fixed-step/fixed-size `turbo_rush/`
+  cart (`turbo_rush_html.libyte` sha `0c6058ae…`, `.lila` `fd4d2404…`) and
+  tracked `web/lila_domjs.wasm` (`fc9fc5e7…`) stay as pinned by old gates.
+  Rebuilt artifacts live at `web/turbo_rush_html.lila` (1,375,363 B, sha
+  `1002e743…`) and `web/turbo_rush_html.libyte` (542,435 B, sha `a7c616e7…`),
+  installed through AOT from `web/lila_domjs_glreal.wasm` (6,507,356 B, sha
+  `1e91ab4a…`; tracked because Vercel serves tracked files on main).
+- **Gate**: new `scripts/test_a11.sh` + `scripts/a11_live_test.mjs`. Normal in
+  headless Chromium (640x480, DPR 2): **PASS=20 FAIL=0** — cart identity/AOT,
+  1280x960 backing store, 41 leaf DOM ids equal runtime DOM text, CSS 131 rules,
+  WebGL 1.0 scene (calls, distinct pixels), WebAudio running with created
+  nodes/events after click, rAF variable dt, touch left/boost, Escape pause/resume.
+  `--sabotage`: served viewport clamp broken, named `FAIL: canvas backing store
+  equals innerWidth * devicePixelRatio`, harness rc=1, gate `SABOTAGE OK` rc=1.
+- **Vercel**: `web/vercel.json` rewrites `/` to the live bridge page with the
+  rebuilt cart and tracked glreal wasm. Root `.gitignore` no longer ignores
+  `lila_engine/web/lila_domjs_glreal.wasm`.

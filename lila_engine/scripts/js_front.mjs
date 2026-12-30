@@ -565,7 +565,7 @@ const RENDER_PROPS = new Set(('position inset top left right bottom width height
 'line-height letter-spacing color background background-color background-image border border-color border-width border-style '+
 'border-radius border-top border-right border-bottom border-left border-top-left-radius border-top-right-radius '+
 'border-bottom-left-radius border-bottom-right-radius grid-template-columns grid-template-rows align-self align-content text-align text-shadow transform transform-origin opacity z-index '+
-'overflow white-space visibility box-shadow flex flex-grow flex-shrink flex-basis text-transform text-decoration').split(/\s+/));
+'overflow overflow-x overflow-y overscroll-behavior pointer-events touch-action user-select cursor white-space visibility box-shadow flex flex-grow flex-shrink flex-basis text-transform text-decoration').split(/\s+/));
 function cssPropRelevant(prop) {
   if (!prop || prop.startsWith('--') || prop.startsWith('-')) return false;
   return RENDER_PROPS.has(prop);
@@ -2241,7 +2241,8 @@ class Gen {
       case 'UnaryExpression': {
         if (node.operator === '-' || node.operator === '+') {
           const a = this.qexpr(node.argument, ctx, out);
-          return node.operator === '-' ? `(-${a})` : a;
+          // LILA unary minus on f64 evaluates to NaN; negate via subtraction.
+          return node.operator === '-' ? `(0.0d - ${a})` : a;
         }
         if (node.operator === '!') {
           if (this.qNumericOperand(node.argument)) {

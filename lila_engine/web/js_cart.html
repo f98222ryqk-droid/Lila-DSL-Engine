@@ -28,6 +28,11 @@
   html.compare body { display: block; background: #000; }
   html.compare body main { padding: 0; gap: 0; display: block; }
   html.compare h1, html.compare #hud, html.compare #controls, html.compare #status, html.compare #banner { display: none !important; }
+  /* live browser bridge (?live=1): full-window game surface */
+  html.live, html.live body { margin: 0 !important; padding: 0 !important; width: 100%; height: 100%; overflow: hidden !important; display: block !important; min-height: 0 !important; overscroll-behavior: none; }
+  html.live body > main { display: none !important; }
+  html.live #lila-live-root { position: fixed; inset: 0; overflow: hidden; }
+  html.live canvas#c { position: fixed !important; inset: 0 !important; width: 100% !important; height: 100% !important; display: block !important; touch-action: none; background: #000; z-index: 0; }
 </style>
 </head>
 <body>
@@ -99,10 +104,22 @@ const clockOriginMs = (clockOriginRaw !== undefined && clockOriginRaw !== null &
 // through the host bridge (needs a DOMJS_GLREAL wasm build). The default is
 // the software raster on the 2D canvas (?gl=soft).
 const glReal = q.get("gl") === "real";
+// Slice A11: ?live=1 turns on the generic live browser bridge: real rAF
+// timestamps, native-resolution canvas, mirrored DOM/CSS tree, real WebAudio
+// graph and real pointer/touch/key events. Off by default so every old
+// fixed-step/fixed-size mode and gate stays byte-for-byte unchanged.
+const liveMode = q.get("live") === "1";
 
 const cv = document.getElementById("screen");
 const ctx = glReal ? null : cv.getContext("2d");
 let realGl = null, glBridge = null;
+const live = liveMode ? {
+  root: null, cssEl: null, cssText: "", cssRuleCount: 0, sig: "", nodes: new Map(),
+  canvasHandle: 0, canvasUsed: false, bodyRec: null, nodeCount: 0, snapshotLen: 0,
+  frame: 0, lastT: null, lastDt: 0, rafLog: [], glCalls: 0, glPixels: null,
+  counts: { pointer: 0, click: 0, key: 0, input: 0 },
+  audio: { ctx: null, unlocked: false, error: null, nodes: new Map(), params: new Map(), buffers: new Map(), oscillators: 0, filters: 0, gains: 0, bufsrcs: 0, buffersCreated: 0, started: 0, events: 0 },
+} : null;
 const banner = document.getElementById("banner");
 const statusEl = document.getElementById("status");
 const hudEls = {
@@ -122,6 +139,10 @@ let held = 0, tap = 0;
 addEventListener("keydown", (e) => {
   const bit = KEYMAP[e.code];
   if (!bit) return;
+  if (liveMode && /^(INPUT|TEXTAREA|SELECT)$/.test((e.target && e.target.tagName) || "")) {
+    if (e.code === "Enter" || e.code === "Escape") { held |= bit; tap |= bit; }
+    return;
+  }
   e.preventDefault();
   held |= bit;
   tap |= bit;
@@ -129,7 +150,8 @@ addEventListener("keydown", (e) => {
 addEventListener("keyup", (e) => {
   const bit = KEYMAP[e.code];
   if (!bit) return;
-  e.preventDefault();
+  const editable = liveMode && /^(INPUT|TEXTAREA|SELECT)$/.test((e.target && e.target.tagName) || "");
+  if (!editable) e.preventDefault();
   held &= ~bit;
 });
 addEventListener("blur", () => { held = 0; tap = 0; });
@@ -365,6 +387,372 @@ function hostClick(target) {
   if (rc < 0) fail(`host click dispatch failed rc=${rc}`);
   return rc;
 }
+
+// ---------------------------------------------------------------- live bridge
+// Generic browser bridge for any transpiled cart (?live=1). No game ids,
+// names, text, layout values, colours or sounds live here: the runtime DOM
+// snapshot, its CSS rules, its WebGL calls and its AudioContext graph drive
+// everything the player sees and hears.
+const liveU32 = new Uint32Array(1), liveF32 = new Float32Array(liveU32.buffer);
+function liveU2F(u) { liveU32[0] = u >>> 0; return liveF32[0]; }
+const LIVE_OSC_TYPES = [null, "sine", "square", "sawtooth", "triangle"];
+const LIVE_FILTER_TYPES = [null, "lowpass", "highpass", "bandpass", "lowshelf", "highshelf", "peaking", "notch", "allpass"];
+const LIVE_PARAM_NAMES = ["frequency", "gain", "Q", "detune"];
+function liveNowExports() {
+  const need = ["lila_js_live_viewport", "lila_js_host_click_handle", "lila_js_host_pointer_handle", "lila_js_host_set_value", "lila_js_dom_snapshot_build", "lila_js_dom_snapshot_ptr", "lila_js_audio_enable", "lila_js_audio_log_count", "lila_js_audio_log_ptr", "lila_js_audio_log_clear"];
+  for (const n of need) if (typeof ex[n] !== "function") fail(`wasm is missing live bridge export "${n}" — rebuild web/lila_domjs_glreal.wasm with scripts/build_web_js_wasm.sh --glreal`);
+}
+function liveApplyViewport() {
+  if (!live) return;
+  const dpr = Number(window.devicePixelRatio) || 1;
+  const W = Math.max(1, Math.round(window.innerWidth * dpr));
+  const H = Math.max(1, Math.round(window.innerHeight * dpr));
+  if (cv.width !== W) cv.width = W;
+  if (cv.height !== H) cv.height = H;
+  if (ex && typeof ex.lila_js_live_viewport === "function") ex.lila_js_live_viewport(window.innerWidth, window.innerHeight, dpr);
+  if (realGl) realGl.viewport(0, 0, cv.width, cv.height);
+}
+function liveUnlock() {
+  if (!live) return;
+  if (live.audio.ctx && live.audio.ctx.state === "suspended") { try { live.audio.ctx.resume().catch(() => {}); } catch (_) {} }
+  if (live.audio.unlocked) return;
+  live.audio.unlocked = true;
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (AC) {
+    try {
+      live.audio.ctx = new AC();
+      if (live.audio.ctx.resume) live.audio.ctx.resume().catch(() => {});
+    } catch (e) { live.audio.error = String(e); }
+  }
+  try { ex.lila_js_audio_enable(1); } catch (e) { live.audio.error = String(e); }
+}
+function liveAudioEvent(ac, op, a, b, c, d, e) {
+  const A = live.audio;
+  if (op === 1) return; // context created
+  if (op === 2) {
+    const kind = b;
+    if (kind === 9) { A.nodes.set(a, { node: ac.destination, kind }); return; }
+    if (kind === 5) {
+      const len = Math.max(1, c | 0);
+      const sr = Math.max(1, Math.round(liveU2F(d)));
+      const buf = ac.createBuffer(1, len, sr);
+      A.nodes.set(a, { node: buf, kind });
+      A.buffers.set(a, buf);
+      A.buffersCreated++;
+      return;
+    }
+    let nd = null;
+    if (kind === 1) { nd = ac.createGain(); A.gains++; }
+    else if (kind === 2) { nd = ac.createOscillator(); A.oscillators++; }
+    else if (kind === 3) { nd = ac.createBiquadFilter(); A.filters++; }
+    else if (kind === 4) { nd = ac.createBufferSource(); A.bufsrcs++; }
+    if (nd) A.nodes.set(a, { node: nd, kind });
+    return;
+  }
+  if (op === 3) {
+    const rec = A.nodes.get(b);
+    const prop = LIVE_PARAM_NAMES[c];
+    if (rec && rec.node && prop && rec.node[prop]) A.params.set(a, rec.node[prop]);
+    return;
+  }
+  if (op === 4) {
+    const src = A.nodes.get(a), dst = A.nodes.get(b);
+    if (src && src.node && dst && dst.node && src.node.connect) src.node.connect(dst.node);
+    return;
+  }
+  if (op === 5) {
+    const src = A.nodes.get(a), dst = A.nodes.get(b);
+    if (src && src.node && src.node.disconnect) {
+      if (dst && dst.node) src.node.disconnect(dst.node); else src.node.disconnect();
+    }
+    return;
+  }
+  if (op === 6 || op === 7) {
+    const rec = A.nodes.get(a);
+    if (!rec || !rec.node) return;
+    const when = c ? ac.currentTime + Math.max(0, liveU2F(b)) : ac.currentTime;
+    if (op === 6) { if (rec.node.start) { rec.node.start(when); A.started++; } }
+    else if (rec.node.stop) rec.node.stop(when);
+    return;
+  }
+  if (op === 8) {
+    const p = A.params.get(a);
+    if (p) p.value = liveU2F(b);
+    return;
+  }
+  if (op === 9) {
+    const p = A.params.get(a);
+    if (!p) return;
+    const val = liveU2F(c);
+    const when = ac.currentTime + Math.max(0, liveU2F(d));
+    const tc = Math.max(1e-4, liveU2F(e));
+    const method = b;
+    if (method === 0 && p.setValueAtTime) p.setValueAtTime(val, when);
+    else if (method === 1 && p.linearRampToValueAtTime) p.linearRampToValueAtTime(val, when);
+    else if (method === 2 && p.exponentialRampToValueAtTime) p.exponentialRampToValueAtTime(Math.max(1e-4, val), when);
+    else if (method === 3 && p.setTargetAtTime) p.setTargetAtTime(val, when, tc);
+    return;
+  }
+  if (op === 10) {
+    const rec = A.nodes.get(a);
+    if (!rec || !rec.node) return;
+    if (b === 1) {
+      const t = rec.kind === 2 ? LIVE_OSC_TYPES[c] : rec.kind === 3 ? LIVE_FILTER_TYPES[c] : null;
+      if (t) rec.node.type = t;
+    } else if (b === 2) {
+      rec.node.loop = c !== 0;
+    } else if (b === 3) {
+      const buf = A.buffers.get(c);
+      if (buf && "buffer" in rec.node) rec.node.buffer = buf;
+    }
+    return;
+  }
+  if (op === 11) { if (ac.resume) ac.resume().catch(() => {}); return; }
+  if (op === 12) { if (ac.close) ac.close().catch(() => {}); return; }
+}
+function liveAudioDrain() {
+  if (!live || !ex || typeof ex.lila_js_audio_log_count !== "function") return;
+  const n = ex.lila_js_audio_log_count() >>> 0;
+  if (!n) return;
+  const ptr = ex.lila_js_audio_log_ptr() >>> 0;
+  const ac = live.audio.ctx;
+  if (ptr && ac) {
+    const dv = new DataView(ex.memory.buffer, ptr, n * 32);
+    for (let i = 0; i < n; i++) {
+      const o = i * 32;
+      try {
+        liveAudioEvent(ac, dv.getUint32(o, true), dv.getUint32(o + 4, true), dv.getUint32(o + 8, true), dv.getUint32(o + 12, true), dv.getUint32(o + 16, true), dv.getUint32(o + 20, true));
+      } catch (_) { /* keep audio best-effort; never break the frame */ }
+    }
+    live.audio.events += n;
+  }
+  ex.lila_js_audio_log_clear();
+}
+function liveReadSnapshot() {
+  if (!ex || typeof ex.lila_js_dom_snapshot_build !== "function") return null;
+  const lenRaw = ex.lila_js_dom_snapshot_build();
+  if (lenRaw <= 0) return null;
+  const len = lenRaw >>> 0;
+  const ptr = ex.lila_js_dom_snapshot_ptr() >>> 0;
+  if (!ptr || len < 16) return null;
+  const buf = new Uint8Array(ex.memory.buffer, ptr, len);
+  const dv = new DataView(buf.buffer, buf.byteOffset, len);
+  let off = 0;
+  const u32 = () => { const v = dv.getUint32(off, true); off += 4; return v; };
+  const str = () => { const n = dv.getUint32(off, true); off += 4; let s = ""; if (n) { s = dec.decode(buf.subarray(off, off + n)); off += n; } return s; };
+  const magic = u32(), ver = u32(), cssN = u32(), nodeN = u32();
+  if (magic !== 0x4C533131 || ver !== 1) return null;
+  const css = [];
+  for (let i = 0; i < cssN; i++) css.push([str(), str()]);
+  const nodes = [];
+  for (let i = 0; i < nodeN; i++) {
+    const h = u32(), parent = u32();
+    nodes.push({ h, parent, tag: str(), id: str(), cls: str(), text: str(), value: str(), type: str(), title: str(), placeholder: str(), style: str() });
+  }
+  return { css, nodes };
+}
+function liveMirror(snap) {
+  if (!live || !snap) return;
+  const cssText = snap.css.map(([sel, decl]) => sel + "{" + decl + "}").join("\n");
+  if (cssText !== live.cssText) {
+    live.cssEl.textContent = cssText;
+    live.cssText = cssText;
+    live.cssRuleCount = snap.css.length;
+  }
+  const nodes = snap.nodes;
+  let bodyH = 0;
+  const sigParts = [];
+  for (const n of nodes) {
+    if (n.tag === "body" && n.parent === 0) bodyH = n.h;
+    sigParts.push(n.h + ":" + n.parent + ":" + n.tag);
+  }
+  const sig = sigParts.join(",");
+  if (sig !== live.sig) {
+    for (const ch of Array.from(live.root.childNodes)) if (ch !== cv) live.root.removeChild(ch);
+    live.nodes.clear();
+    live.sig = sig;
+    live.canvasUsed = false;
+    const bodyNode0 = nodes.find((n) => n.tag === "body" && n.parent === 0);
+    const bh = bodyNode0 ? bodyNode0.h : 0;
+    for (const n of nodes) {
+      if (n.tag === "body" && n.parent === 0) { live.bodyRec = { h: n.h }; continue; }
+      let el;
+      if (n.tag === "canvas" && !live.canvasUsed) {
+        el = cv;
+        live.canvasUsed = true;
+        live.canvasHandle = n.h;
+      } else if (n.tag === "#text") {
+        el = document.createTextNode("");
+      } else {
+        const tag = /^[a-zA-Z][a-zA-Z0-9-]*$/.test(n.tag) ? n.tag.toLowerCase() : "div";
+        el = document.createElement(tag);
+      }
+      const rec = { el, tag: n.tag, parent: n.parent, textNode: n.tag === "#text", last: {} };
+      live.nodes.set(n.h, rec);
+      if (el !== cv) el.__lilaH = n.h;
+      let parentEl = live.root;
+      if (n.parent !== bh && n.parent !== 0) {
+        const pr = live.nodes.get(n.parent);
+        if (pr) parentEl = pr.el;
+      }
+      if (parentEl && el.parentNode !== parentEl) parentEl.appendChild(el);
+    }
+  }
+  const bodyNode = nodes.find((n) => n.tag === "body" && n.parent === 0);
+  if (bodyNode) {
+    if (live.root.className !== bodyNode.cls) live.root.className = bodyNode.cls;
+    live.root.style.cssText = bodyNode.style + "position:fixed;inset:0;overflow:hidden;";
+  }
+  const hasChild = new Set();
+  for (const n of nodes) if (n.parent !== 0 && n.tag !== "body") hasChild.add(n.parent);
+  for (const n of nodes) {
+    if (n.tag === "body" && n.parent === 0) continue;
+    const rec = live.nodes.get(n.h);
+    if (!rec) continue;
+    const el = rec.el;
+    const last = rec.last;
+    if (rec.textNode) { if (el.nodeValue !== n.text) el.nodeValue = n.text; continue; }
+    if (el.id !== n.id) { if (n.id) el.id = n.id; else if (el.hasAttribute("id")) el.removeAttribute("id"); }
+    if (el.className !== n.cls) el.className = n.cls;
+    if (last.style !== n.style) { el.style.cssText = n.style; last.style = n.style; }
+    if (n.tag === "input" || n.tag === "textarea") {
+      if (n.tag === "input" && n.type && el.type !== n.type) el.type = n.type;
+      if (n.placeholder && el.placeholder !== n.placeholder) el.placeholder = n.placeholder;
+      if (el.value !== n.value) el.value = n.value;
+    } else if (n.type && n.type !== "undefined" && /^(BUTTON|SELECT)$/.test(el.tagName) && el.getAttribute("type") !== n.type) {
+      el.setAttribute("type", n.type);
+    }
+    const title = n.title === "undefined" ? "" : n.title;
+    if (title) { if (el.title !== title) el.title = title; }
+    else if (last.title) el.removeAttribute("title");
+    last.title = title;
+    const child = hasChild.has(n.h);
+    if (last.text !== n.text || last.child !== child) {
+      if (!child && el.textContent !== n.text) el.textContent = n.text;
+      last.text = n.text;
+      last.child = child;
+    }
+  }
+  live.nodeCount = nodes.length;
+}
+function liveHandleOf(t) {
+  let n = t;
+  while (n) {
+    if (n.__lilaH !== undefined) return n.__lilaH;
+    if (n === live.root) break;
+    n = n.parentNode;
+  }
+  return live.canvasHandle || 0;
+}
+function livePointer(ev) {
+  if (!live || !ex) return;
+  const h = liveHandleOf(ev.target) || live.canvasHandle;
+  if (!h) return;
+  const typ = String(ev.type || "");
+  const n1 = putBytes(scratch, typ), n3 = putBytes(scratch + 512, String(ev.pointerType || "mouse"));
+  const pid = (Number(ev.pointerId) | 0) || 1;
+  try {
+    const rc = ex.lila_js_host_pointer_handle(scratch, n1, h >>> 0, Number(ev.clientX) || 0, Number(ev.clientY) || 0, pid, scratch + 512, n3);
+    if (rc > 0) live.counts.pointer++;
+  } catch (_) {}
+}
+function liveClick(ev) {
+  if (!live || !ex) return;
+  const h = liveHandleOf(ev.target) || live.canvasHandle;
+  if (!h) return;
+  try {
+    const rc = ex.lila_js_host_click_handle(h >>> 0);
+    if (rc > 0) live.counts.click++;
+  } catch (_) {}
+}
+function livePublish() {
+  const ac = live.audio.ctx, a = live.audio;
+  const cartHash = cartBytesCache ? "0x" + fnv1a64Bytes(cartBytesCache).toString(16).toUpperCase().padStart(16, "0") : null;
+  window.__LIVE__ = {
+    ready: true, live: true, cartUrl, wasmUrl,
+    cartBytes: cartBytesCache ? cartBytesCache.length : 0, cartHash, aot: aotInstalled === true,
+    frames: live.frame, framesRun, rafLog: live.rafLog, lastT: live.lastT, lastDt: live.lastDt,
+    viewport: { iw: window.innerWidth, ih: window.innerHeight, dpr: Number(window.devicePixelRatio) || 1, cw: cv.width, ch: cv.height },
+    gl: { real: !!realGl, version: realGl ? realGl.getParameter(realGl.VERSION) : null, renderer: realGl ? realGl.getParameter(realGl.RENDERER) : null, calls: live.glCalls, pixels: live.glPixels },
+    audio: { exists: !!ac, ctor: ac ? ac.constructor.name : null, state: ac ? ac.state : null, sampleRate: ac ? ac.sampleRate : 0, oscillators: a.oscillators, filters: a.filters, gains: a.gains, bufferSources: a.bufsrcs, buffers: a.buffersCreated, started: a.started, events: a.events, unlocked: a.unlocked, error: a.error || null },
+    dom: { nodes: live.nodeCount, cssRules: live.cssRuleCount, snapshotLen: live.snapshotLen, canvasHandle: live.canvasHandle },
+    input: { pointer: live.counts.pointer, click: live.counts.click, key: live.counts.key, input: live.counts.input },
+    hash: stateHashHex(), frame: currentFrame(), jsActive,
+    domText: (id) => domText(id),
+    domClassCount: (cls, excl) => domClassCount(cls, excl),
+  };
+}
+function liveLoop(t) {
+  if (!live || !ex) return;
+  requestAnimationFrame(liveLoop);
+  if (typeof ex.lila_js_clock_set_next === "function") ex.lila_js_clock_set_next(t);
+  const dt = live.lastT === null ? 0 : (t - live.lastT);
+  live.lastT = t;
+  live.lastDt = dt;
+  live.rafLog.push({ t, dt });
+  if (live.rafLog.length > 120) live.rafLog.shift();
+  ex.lila_input_set(takeMask());
+  ex.lila_frame();
+  framesRun++;
+  live.frame++;
+  liveAudioDrain();
+  if (realGl) {
+    // Read back a small patch of the real GL drawing buffer (the context is
+    // created with preserveDrawingBuffer) so a host/gate can prove the scene
+    // rasterised without knowing anything about the cart's pixels.
+    try {
+      const sp = new Uint8Array(4 * 16 * 16);
+      const seen = new Set();
+      let center = null;
+      const patches = [[0.25, 0.25], [0.75, 0.25], [0.25, 0.75], [0.75, 0.75], [0.5, 0.5]];
+      for (const [fx, fy] of patches) {
+        const sx = Math.max(0, Math.min(cv.width - 16, Math.floor(cv.width * fx) - 8));
+        const sy = Math.max(0, Math.min(cv.height - 16, Math.floor(cv.height * fy) - 8));
+        realGl.readPixels(sx, sy, 16, 16, realGl.RGBA, realGl.UNSIGNED_BYTE, sp);
+        for (let i = 0; i < sp.length; i += 4) seen.add((sp[i] << 16) | (sp[i + 1] << 8) | sp[i + 2]);
+        if (fx === 0.5) center = [sp[4 * (8 * 16 + 8)], sp[4 * (8 * 16 + 8) + 1], sp[4 * (8 * 16 + 8) + 2], sp[4 * (8 * 16 + 8) + 3]];
+      }
+      live.glPixels = { distinct: seen.size, center };
+    } catch (_) { live.glPixels = null; }
+  }
+  const snap = liveReadSnapshot();
+  live.snapshotLen = snap ? snap.nodes.length : 0;
+  if (snap) liveMirror(snap);
+  updateHud();
+  livePublish();
+}
+function liveBoot() {
+  document.documentElement.classList.add("live");
+  live.root = document.createElement("div");
+  live.root.id = "lila-live-root";
+  live.root.setAttribute("data-lila-root", "");
+  document.body.appendChild(live.root);
+  live.cssEl = document.createElement("style");
+  live.cssEl.id = "lila-live-css";
+  document.head.appendChild(live.cssEl);
+  liveApplyViewport();
+  window.addEventListener("resize", () => { if (live) liveApplyViewport(); });
+  window.addEventListener("pointerdown", (e) => { if (!live) return; liveUnlock(); livePointer(e); }, true);
+  window.addEventListener("pointermove", (e) => { if (live) livePointer(e); }, true);
+  window.addEventListener("pointerup", (e) => { if (live) livePointer(e); }, true);
+  window.addEventListener("pointercancel", (e) => { if (live) livePointer(e); }, true);
+  window.addEventListener("click", (e) => { if (live) { liveUnlock(); liveClick(e); } }, true);
+  window.addEventListener("keydown", (e) => { if (live) { liveUnlock(); live.counts.key++; } }, true);
+  window.addEventListener("input", (e) => {
+    if (!live || !ex) return;
+    const t = e.target;
+    if (t && t.__lilaH !== undefined) {
+      const src = String(t.value == null ? "" : t.value);
+      const n = putBytes(scratch, src);
+      try { if (ex.lila_js_host_set_value(t.__lilaH >>> 0, scratch, n) > 0) live.counts.input++; } catch (_) {}
+    }
+  }, true);
+  const snap0 = liveReadSnapshot();
+  if (snap0) liveMirror(snap0);
+  updateHud();
+  livePublish();
+  requestAnimationFrame(liveLoop);
+}
 function updateHud() {
   const s = readState();
   if (hudEls.frame) hudEls.frame.textContent = String(s.frame);
@@ -384,7 +772,9 @@ async function initEngine() {
   if (!cartBytesCache) cartBytesCache = await fetchBytes(cartUrl);
   if (glReal && !realGl) {
     const attrs = { alpha: true, antialias: true, preserveDrawingBuffer: true, powerPreference: "high-performance" };
-    realGl = cv.getContext("webgl2", attrs) || cv.getContext("webgl", attrs);
+    // WebGL1 first: the original page asked for 'webgl' and its shaders are
+    // GLSL ES 1.00 (no #version), which a WebGL2 context rejects.
+    realGl = cv.getContext("webgl", attrs) || cv.getContext("webgl2", attrs);
     if (!realGl) fail("no real WebGL context (webgl2/webgl) available");
   }
   const imports = glReal ? { env: { lila_gl_bridge: (op, a, b, c, d, e, f6) => glBridge.call(op, a, b, c, d, e, f6) } } : {};
@@ -395,11 +785,30 @@ async function initEngine() {
     if (!glBridge) glBridge = makeGlBridge(realGl);
     glBridge.reset();
     ex.lila_js_glreal_set(1);
+    if (liveMode) {
+      liveNowExports();
+      liveApplyViewport();
+      glBridge.reset();
+      if (!glBridge.__liveWrapped) {
+        const baseCall = glBridge.call;
+        glBridge.call = (op, a, b, c, d, e, f6) => {
+          if (op === 31) { realGl.viewport(a | 0, b | 0, cv.width, cv.height); return 0; }
+          if (op === 32 || op === 33) live.glCalls++;
+          return baseCall(op, a, b, c, d, e, f6);
+        };
+        glBridge.__liveWrapped = true;
+      }
+    }
   }
   if (clockOriginMs !== null) {
     if (typeof ex.lila_js_clock_set_origin !== "function") fail("wasm has no clock API (use the DOMJS_GLREAL build, web/lila_domjs_glreal.wasm)");
     const rcClock = ex.lila_js_clock_set_origin(clockOriginMs);
     if (rcClock !== 0) fail(`clock origin ${clockOriginMs} ms is not exactly representable in f32 (rc=${rcClock})`);
+  }
+  if (liveMode) {
+    const liveOrigin = Math.fround(performance.now());
+    const rcLiveClock = ex.lila_js_clock_set_origin(liveOrigin);
+    if (rcLiveClock !== 0) fail(`live clock origin ${liveOrigin} ms is not f32-exact (rc=${rcLiveClock})`);
   }
   for (const need of [
     "memory", "lila_init", "lila_frame", "lila_input_set",
@@ -439,8 +848,10 @@ async function initEngine() {
   w = ex.lila_js_frame_w();
   h = ex.lila_js_frame_h();
   if (!(w > 0 && h > 0)) fail(`bad JS frame size ${w}x${h}`);
-  if (cv.width !== w) cv.width = w; // no resize in real mode: keeps the GL context
-  if (cv.height !== h) cv.height = h;
+  if (!liveMode) {
+    if (cv.width !== w) cv.width = w; // no resize in real mode: keeps the GL context
+    if (cv.height !== h) cv.height = h;
+  }
   if (!glReal) rgba = new Uint8ClampedArray(w * h * 4);
   scratch = ex.memory.grow(1) * 65536;
   framesRun = 0;
@@ -451,6 +862,8 @@ async function boot() {
   window.__JS_HOST__ = { ready: false };
   await initEngine();
   statusEl.textContent = `wasm ABI ${ex.lila_version()} · ${w}x${h} · ${jsActive ? "browser-JS runtime" : "?"} · ${glReal ? "real WebGL" : "software raster"}`;
+
+  if (liveMode) { liveBoot(); return; }
 
   if (compareMode) {
     window.__JS_COMPARE__ = {

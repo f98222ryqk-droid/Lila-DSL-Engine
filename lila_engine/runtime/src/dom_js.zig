@@ -241,9 +241,9 @@ fn wr_globals_init() void {
     setPropC(g, "null", V_NULL);
     setPropC(g, "NaN", fb(std.math.nan(f32)));
     setPropC(g, "Infinity", fb(std.math.inf(f32)));
-    setPropC(g, "innerWidth", fb(512.0));
-    setPropC(g, "innerHeight", fb(384.0));
-    setPropC(g, "devicePixelRatio", fb(1.0));
+    setPropC(g, "innerWidth", fb(if (GLREAL_ON and live_view_on) live_w else 512.0));
+    setPropC(g, "innerHeight", fb(if (GLREAL_ON and live_view_on) live_h else 384.0));
+    setPropC(g, "devicePixelRatio", fb(if (GLREAL_ON and live_view_on) live_dpr else 1.0));
     setPropC(g, "parseInt", mkB(@intFromEnum(B.parseInt)));
     setPropC(g, "parseFloat", mkB(@intFromEnum(B.parseFloat)));
     setPropC(g, "isFinite", mkB(@intFromEnum(B.isFinite)));
@@ -295,6 +295,7 @@ pub fn resetSession() void {
     dbg_last_strid = 0;
     dbg_render_budget = 0;
     gl.traceReset();
+    if (GLREAL_ON) audioResetAll();
 }
 
 pub fn seedStorage(key: []const u8, val: []const u8) void {
@@ -517,6 +518,10 @@ fn numOf(v: u32) f32 {
 fn truthy(v: u32) bool {
     if (v == V_UNDEF or v == V_NULL or v == V_FALSE) return false;
     if (v == V_TRUE) return true;
+    // Builtin function values (window.AudioContext, ...) are JS functions,
+    // so they are truthy; without this `const Ctor = window.AudioContext || ...;
+    // if (!Ctor) return;` returns early and audio never starts.
+    if (isBuiltin(v)) return true;
     if (kindOf(v) == K_INT) return int64Of(v) != 0;
     if (kindOf(v) == K_STR) return strLen(v) != 0;
     if (isHeap(v)) return true;
@@ -749,6 +754,7 @@ fn getProp(h: u32, key_h: u32) u32 {
 }
 fn setProp(h: u32, key_h: u32, val: u32) void {
     if (!isHeap(h)) return;
+    if (GLREAL_ON) audioOnSetProp(h, key_h, val);
     const idx = hIdx(h);
     const k = rd(idx);
     if (k == K_DOM) {
@@ -3148,6 +3154,380 @@ pub fn hostPointer(typ: []const u8, target_id: []const u8, x: f32, y: f32, pid: 
     dispatchOn(target_h, field(target_h, 9), typ, ev);
     return 1;
 }
+
+// ---- Slice A11: generic live host bridge (DOMJS_GLREAL build only) ----
+// Viewport override: lets a live host give the cart the real window size and
+// devicePixelRatio, and queues the cart's own `resize` listeners on change.
+// Everything here is read-only with respect to the hashed engine heap except
+// for the host-driven setters and event dispatches themselves.
+var live_view_on: bool = false;
+var live_w: f32 = 512.0;
+var live_h: f32 = 384.0;
+var live_dpr: f32 = 1.0;
+pub fn liveViewportSet(w: f32, h: f32, dpr: f32) i32 {
+    if (!GLREAL_ON) return -2;
+    if (!(w > 0.0) or !(h > 0.0) or !(dpr > 0.0)) return -1;
+    live_view_on = true;
+    live_w = w;
+    live_h = h;
+    live_dpr = dpr;
+    if (isActive()) {
+        const g = rd(H_GLOBALS);
+        setPropC(g, "innerWidth", fb(w));
+        setPropC(g, "innerHeight", fb(h));
+        setPropC(g, "devicePixelRatio", fb(dpr));
+        const ev = mkEvent("resize", g);
+        if (getPropName(rd(hIdx(g) + 2), "__listeners")) |la| dispatchOn(g, la, "resize", ev);
+    }
+    return 0;
+}
+
+// DOM-style bubbling: element listeners from target up to the root, then the
+// window/global listeners. The event keeps its real `target`; `currentTarget`
+// changes per listener run, like a browser event.
+fn dispatchBubble(target_h: u32, typ: []const u8, ev: u32) i32 {
+    if (kindOf(target_h) != K_DOM) return 0;
+    var cur = target_h;
+    var guard: u32 = 0;
+    while (kindOf(cur) == K_DOM and guard < 64) : (guard += 1) {
+        setPropC(ev, "currentTarget", cur);
+        dispatchOn(cur, field(cur, 9), typ, ev);
+        cur = field(cur, 3);
+    }
+    const g = rd(H_GLOBALS);
+    setPropC(ev, "currentTarget", g);
+    if (getPropName(rd(hIdx(g) + 2), "__listeners")) |la| dispatchOn(g, la, typ, ev);
+    return 1;
+}
+pub fn hostClickHandle(h: u32) i32 {
+    if (!GLREAL_ON) return -2;
+    if (!isActive()) return 0;
+    if (kindOf(h) != K_DOM) return 0;
+    const ev = mkEvent("click", h);
+    if (trace_on) traceParts("CLICK", traceTarget(h), "handle", "", "");
+    return dispatchBubble(h, "click", ev);
+}
+pub fn hostPointerHandle(typ: []const u8, target_h: u32, x: f32, y: f32, pid: i32, ptype: []const u8) i32 {
+    if (!GLREAL_ON) return -2;
+    if (!isActive()) return 0;
+    if (kindOf(target_h) != K_DOM) return 0;
+    const ev = mkEvent(typ, target_h);
+    setPropC(ev, "clientX", fb(x));
+    setPropC(ev, "clientY", fb(y));
+    setPropC(ev, "pointerId", fb(@floatFromInt(pid)));
+    setPropC(ev, "pointerType", newStrBytes(ptype));
+    if (trace_on) traceParts("POINTER", typ, traceTarget(target_h), "handle", "");
+    return dispatchBubble(target_h, typ, ev);
+}
+pub fn hostSetValue(h: u32, s: []const u8) i32 {
+    if (!GLREAL_ON) return -2;
+    if (!isActive()) return 0;
+    if (kindOf(h) != K_DOM) return 0;
+    setPropC(h, "value", newStrBytes(s));
+    return 1;
+}
+
+// Audio graph bridge: the runtime keeps its deterministic virtual AudioContext
+// objects, and (only when a live host enables it) also records every graph
+// operation into a static log outside the heap. The host drains the log after
+// each frame and mirrors the graph onto a real window.AudioContext. No wasm
+// imports and no heap state change, so deterministic modes stay identical.
+const AudioEv = extern struct {
+    op: u32 = 0,
+    a: u32 = 0,
+    b: u32 = 0,
+    c: u32 = 0,
+    d: u32 = 0,
+    e: u32 = 0,
+    f: u32 = 0,
+    g: u32 = 0,
+};
+const AUDIO_LOG_N: usize = 4096;
+var audio_ev_buf: [AUDIO_LOG_N]AudioEv = undefined;
+var audio_ev_n: usize = 0;
+var audio_live_on: bool = false;
+const AMAP_N: usize = 2048;
+var anode_k: [AMAP_N]u32 = [_]u32{0} ** AMAP_N;
+var anode_v1: [AMAP_N]u32 = [_]u32{0} ** AMAP_N;
+var anode_v2: [AMAP_N]u32 = [_]u32{0} ** AMAP_N;
+var aparam_k: [AMAP_N]u32 = [_]u32{0} ** AMAP_N;
+var aparam_v1: [AMAP_N]u32 = [_]u32{0} ** AMAP_N;
+var aparam_v2: [AMAP_N]u32 = [_]u32{0} ** AMAP_N;
+fn amapPut(keys: *[AMAP_N]u32, v1s: *[AMAP_N]u32, v2s: *[AMAP_N]u32, h: u32, v1: u32, v2: u32) void {
+    if (h == 0) return;
+    var i: usize = @as(usize, (h *% 2654435761) & (AMAP_N - 1));
+    var g: u32 = 0;
+    while (g < AMAP_N) : (g += 1) {
+        if (keys[i] == 0 or keys[i] == h) {
+            keys[i] = h;
+            v1s[i] = v1;
+            v2s[i] = v2;
+            return;
+        }
+        i = (i + 1) & (AMAP_N - 1);
+    }
+}
+fn amapGet(keys: *const [AMAP_N]u32, v1s: *const [AMAP_N]u32, v2s: *const [AMAP_N]u32, h: u32, o1: *u32, o2: *u32) bool {
+    if (h == 0) return false;
+    var i: usize = @as(usize, (h *% 2654435761) & (AMAP_N - 1));
+    var g: u32 = 0;
+    while (g < AMAP_N) : (g += 1) {
+        if (keys[i] == 0) return false;
+        if (keys[i] == h) {
+            o1.* = v1s[i];
+            o2.* = v2s[i];
+            return true;
+        }
+        i = (i + 1) & (AMAP_N - 1);
+    }
+    return false;
+}
+fn audioEmit(op: u32, a: u32, b: u32, c0: u32, d: u32, e: u32) void {
+    if (!GLREAL_ON or !audio_live_on) return;
+    if (audio_ev_n >= audio_ev_buf.len) return;
+    audio_ev_buf[audio_ev_n] = .{ .op = op, .a = a, .b = b, .c = c0, .d = d, .e = e, .f = 0, .g = 0 };
+    audio_ev_n += 1;
+}
+fn audioResetAll() void {
+    audio_ev_n = 0;
+    audio_live_on = false;
+    var i: usize = 0;
+    while (i < AMAP_N) : (i += 1) {
+        anode_k[i] = 0; anode_v1[i] = 0; anode_v2[i] = 0;
+        aparam_k[i] = 0; aparam_v1[i] = 0; aparam_v2[i] = 0;
+    }
+}
+pub fn audioEnable(on: i32) void {
+    if (!GLREAL_ON) return;
+    audio_live_on = on != 0;
+    if (audio_live_on) audio_ev_n = 0;
+}
+pub fn audioLogPtr() i32 { return @intCast(@intFromPtr(&audio_ev_buf)); }
+pub fn audioLogCount() i32 { return @intCast(audio_ev_n); }
+pub fn audioLogClear() void { audio_ev_n = 0; }
+fn audioRegisterNode(h: u32, kind: u32, extra1: u32, extra2: u32) void {
+    if (!GLREAL_ON) return;
+    amapPut(&anode_k, &anode_v1, &anode_v2, h, kind, 0);
+    audioEmit(2, h, kind, extra1, extra2, 0);
+}
+fn audioRegisterParam(h: u32, owner: u32, code: u32) void {
+    if (!GLREAL_ON) return;
+    amapPut(&aparam_k, &aparam_v1, &aparam_v2, h, owner, code);
+    audioEmit(3, h, owner, code, 0, 0);
+}
+fn audioRegisterCtx(ctx: u32, dest: u32) void {
+    if (!GLREAL_ON) return;
+    amapPut(&anode_k, &anode_v1, &anode_v2, dest, 9, 0);
+    audioEmit(1, ctx, 0, 0, 0, 0);
+    audioEmit(2, dest, 9, 0, 0, 0);
+}
+fn audioTypeCode(kind: u32, s: []const u8) u32 {
+    if (kind == 2) {
+        if (std.mem.eql(u8, s, "sine")) return 1;
+        if (std.mem.eql(u8, s, "square")) return 2;
+        if (std.mem.eql(u8, s, "sawtooth")) return 3;
+        if (std.mem.eql(u8, s, "triangle")) return 4;
+        return 0;
+    }
+    if (kind == 3) {
+        if (std.mem.eql(u8, s, "lowpass")) return 1;
+        if (std.mem.eql(u8, s, "highpass")) return 2;
+        if (std.mem.eql(u8, s, "bandpass")) return 3;
+        if (std.mem.eql(u8, s, "lowshelf")) return 4;
+        if (std.mem.eql(u8, s, "highshelf")) return 5;
+        if (std.mem.eql(u8, s, "peaking")) return 6;
+        if (std.mem.eql(u8, s, "notch")) return 7;
+        if (std.mem.eql(u8, s, "allpass")) return 8;
+        return 0;
+    }
+    return 0;
+}
+fn audioOnSetProp(h: u32, key_h: u32, val: u32) void {
+    if (!GLREAL_ON or !audio_live_on) return;
+    var o1: u32 = 0;
+    var o2: u32 = 0;
+    if (amapGet(&aparam_k, &aparam_v1, &aparam_v2, h, &o1, &o2)) {
+        if (keyIs(key_h, "value")) audioEmit(8, h, fb(numOf(val)), 0, 0, 0);
+        return;
+    }
+    if (amapGet(&anode_k, &anode_v1, &anode_v2, h, &o1, &o2)) {
+        const kind = o1;
+        if (keyIs(key_h, "type")) {
+            if (kind == 2 or kind == 3) {
+                var tb: [32]u8 = undefined;
+                const s = toBuf(val, &tb);
+                audioEmit(10, h, 1, audioTypeCode(kind, s), 0, 0);
+            }
+        } else if (keyIs(key_h, "loop")) {
+            audioEmit(10, h, 2, if (truthy(val)) 1 else 0, 0, 0);
+        } else if (keyIs(key_h, "buffer")) {
+            if (kind == 4) audioEmit(10, h, 3, val, 0, 0);
+        }
+    }
+}
+fn audioOnParamSched(param_h: u32, id: B, argc: u32, a0: u32) void {
+    if (!GLREAL_ON or !audio_live_on) return;
+    var o1: u32 = 0;
+    var o2: u32 = 0;
+    if (!amapGet(&aparam_k, &aparam_v1, &aparam_v2, param_h, &o1, &o2)) return;
+    const method: u32 = switch (id) {
+        .au_set_value => 0,
+        .au_linear_ramp => 1,
+        .au_exp_ramp => 2,
+        .au_set_target => 3,
+        else => 0,
+    };
+    const tv = if (argc >= 2) argAt(argc, 1) else V_UNDEF;
+    const tcv = if (argc >= 3) argAt(argc, 2) else V_UNDEF;
+    const time_bits: u32 = if (tv != V_UNDEF and tv != V_NULL) fb(numOf(tv)) else fb(0.0);
+    const tc_bits: u32 = if (tcv != V_UNDEF and tcv != V_NULL) fb(numOf(tcv)) else fb(0.0);
+    audioEmit(9, param_h, method, fb(numOf(a0)), time_bits, tc_bits);
+}
+fn audioOnBuiltin(ctx: u32, id: B, argc: u32) void {
+    if (!GLREAL_ON or !audio_live_on) return;
+    const a0 = argAt(argc, 0);
+    switch (id) {
+        .au_connect => audioEmit(4, ctx, a0, 0, 0, 0),
+        .au_disconnect => audioEmit(5, ctx, a0, 0, 0, 0),
+        .au_start, .au_stop => {
+            var has: u32 = 0;
+            var tbits: u32 = 0;
+            if (argc >= 1 and a0 != V_UNDEF and a0 != V_NULL) {
+                has = 1;
+                tbits = fb(numOf(a0));
+            }
+            audioEmit(if (id == .au_start) 6 else 7, ctx, tbits, has, 0, 0);
+        },
+        .au_resume => audioEmit(11, ctx, 0, 0, 0, 0),
+        .au_close => audioEmit(12, ctx, 0, 0, 0, 0),
+        else => {},
+    }
+}
+
+// Live DOM tree snapshot: CSS rules + every DOM node the program holds, in
+// document order with parent handles. A generic host replays this into real
+// HTML elements. Written to a static buffer outside the heap; read-only.
+var snap_buf: [524288]u8 align(4) = undefined;
+var snap_len: usize = 0;
+var snap_ovf: bool = false;
+var snap_nodes: u32 = 0;
+fn snapU32(x: u32) void {
+    if (snap_len + 4 > snap_buf.len) { snap_ovf = true; return; }
+    snap_buf[snap_len] = @truncate(x);
+    snap_buf[snap_len + 1] = @truncate(x >> 8);
+    snap_buf[snap_len + 2] = @truncate(x >> 16);
+    snap_buf[snap_len + 3] = @truncate(x >> 24);
+    snap_len += 4;
+}
+fn snapPatch(off: usize, x: u32) void {
+    if (off + 4 > snap_buf.len) return;
+    snap_buf[off] = @truncate(x);
+    snap_buf[off + 1] = @truncate(x >> 8);
+    snap_buf[off + 2] = @truncate(x >> 16);
+    snap_buf[off + 3] = @truncate(x >> 24);
+}
+fn snapBytes(b: []const u8) void {
+    const rem: usize = if (snap_len < snap_buf.len) snap_buf.len - snap_len else 0;
+    if (b.len + 4 > rem) snap_ovf = true;
+    const n = @min(b.len, if (rem > 4) rem - 4 else 0);
+    snapU32(@intCast(n));
+    if (n > 0) {
+        @memcpy(snap_buf[snap_len .. snap_len + n], b[0..n]);
+        snap_len += n;
+    }
+}
+fn snapStrVal(v: u32) void {
+    if (kindOf(v) == K_STR) {
+        var b: [2048]u8 = undefined;
+        snapBytes(toBuf(v, &b));
+        return;
+    }
+    var b: [128]u8 = undefined;
+    snapBytes(valToStrTmp(v, &b));
+}
+fn snapStyle(h: u32) void {
+    var buf: [2048]u8 = undefined;
+    var n: usize = 0;
+    if (kindOf(h) == K_DOM) {
+        const st = field(h, 7);
+        if (kindOf(st) == K_STYLE) {
+            var p = rd(hIdx(st) + 2);
+            var guard: u32 = 0;
+            while (p != 0 and guard < 512) : (guard += 1) {
+                var kb: [96]u8 = undefined;
+                var vb: [512]u8 = undefined;
+                const key = toBuf(rd(p + 1), &kb);
+                const v = rd(p + 2);
+                var vv: []const u8 = "";
+                if (kindOf(v) == K_STR) vv = toBuf(v, &vb) else vv = valToStrTmp(v, &vb);
+                if (key.len > 0 and key[0] != '_' and n + key.len + vv.len + 2 < buf.len) {
+                    @memcpy(buf[n .. n + key.len], key);
+                    n += key.len;
+                    buf[n] = ':';
+                    n += 1;
+                    @memcpy(buf[n .. n + vv.len], vv);
+                    n += vv.len;
+                    buf[n] = ';';
+                    n += 1;
+                }
+                p = rd(p);
+            }
+        }
+    }
+    snapBytes(buf[0..n]);
+}
+fn snapNode(h: u32, parent_h: u32, depth: u32) void {
+    if (kindOf(h) != K_DOM or depth > 32 or snap_nodes >= 4096) return;
+    snap_nodes += 1;
+    snapU32(h);
+    snapU32(parent_h);
+    snapStrVal(field(h, 1));
+    const idh = domId(h);
+    if (idh != V_UNDEF and kindOf(idh) == K_STR and strLen(idh) > 0 and strByte(idh, 0) != 0x01) snapStrVal(idh) else snapBytes("");
+    snapStrVal(domClass(h));
+    snapStrVal(domText(h));
+    snapStrVal(getPropC(h, "value"));
+    snapStrVal(getPropC(h, "type"));
+    snapStrVal(getPropC(h, "title"));
+    snapStrVal(getPropC(h, "placeholder"));
+    snapStyle(h);
+    const ch = field(h, 4);
+    const n = arrLen(ch);
+    var i: u32 = 0;
+    while (i < n) : (i += 1) {
+        const c0 = arrGet(ch, i);
+        if (kindOf(c0) == K_DOM) snapNode(c0, h, depth + 1);
+    }
+}
+pub fn domSnapshotBuild() i32 {
+    if (!GLREAL_ON) return -2;
+    if (!isActive()) return 0;
+    snap_len = 0;
+    snap_ovf = false;
+    snap_nodes = 0;
+    snapU32(0x4C533131);
+    snapU32(1);
+    snapU32(0);
+    snapU32(0);
+    const cn = rd(H_CSSN);
+    var i: u32 = 0;
+    while (i < cn) : (i += 1) {
+        snapStrVal(rd(CSSREG + i * 2));
+        snapStrVal(rd(CSSREG + i * 2 + 1));
+    }
+    snapPatch(8, cn);
+    const dn = rd(H_DOMN);
+    i = 0;
+    while (i < dn) : (i += 1) {
+        const h = rd(DOMTAB + i * 2 + 1);
+        if (kindOf(h) == K_DOM and field(h, 3) == V_NULL) snapNode(h, 0, 0);
+    }
+    snapPatch(12, snap_nodes);
+    if (snap_ovf) return -1;
+    return @intCast(snap_len);
+}
+pub fn domSnapshotPtr() i32 { return @intCast(@intFromPtr(&snap_buf)); }
+pub fn domSnapshotLen() i32 { return @intCast(snap_len); }
 fn glB(op: u32, a: u32, b: u32, c0: u32, d: u32, e: u32, f: u32) u32 {
     if (GLREAL_ON) return lila_gl_bridge(op, a, b, c0, d, e, f);
     return 0;
@@ -3473,23 +3853,25 @@ fn biGL(ctx: u32, id: B, argc: u32) u32 {
         else => return V_UNDEF,
     }
 }
-fn makeAudioParam(v: f32) u32 {
+fn makeAudioParam(v: f32, owner: u32, code: u32) u32 {
     const p = newPlain();
     setPropC(p, "value", fb(v));
     setPropC(p, "setValueAtTime", mkB(@intFromEnum(B.au_set_value)));
     setPropC(p, "linearRampToValueAtTime", mkB(@intFromEnum(B.au_linear_ramp)));
     setPropC(p, "exponentialRampToValueAtTime", mkB(@intFromEnum(B.au_exp_ramp)));
     setPropC(p, "setTargetAtTime", mkB(@intFromEnum(B.au_set_target)));
+    if (GLREAL_ON) audioRegisterParam(p, owner, code);
     return p;
 }
 fn makeAudioNode(kind: u32) u32 {
     const n = newPlain();
     setPropC(n, "__node", fb(@floatFromInt(kind)));
+    if (GLREAL_ON) audioRegisterNode(n, kind, 0, 0);
     setPropC(n, "type", newStrBytes("sine"));
-    setPropC(n, "frequency", makeAudioParam(0));
-    setPropC(n, "gain", makeAudioParam(1));
-    setPropC(n, "Q", makeAudioParam(1));
-    setPropC(n, "detune", makeAudioParam(0));
+    setPropC(n, "frequency", makeAudioParam(0, n, 0));
+    setPropC(n, "gain", makeAudioParam(1, n, 1));
+    setPropC(n, "Q", makeAudioParam(1, n, 2));
+    setPropC(n, "detune", makeAudioParam(0, n, 3));
     setPropC(n, "connect", mkB(@intFromEnum(B.au_connect)));
     setPropC(n, "disconnect", mkB(@intFromEnum(B.au_disconnect)));
     setPropC(n, "start", mkB(@intFromEnum(B.au_start)));
@@ -3497,6 +3879,16 @@ fn makeAudioNode(kind: u32) u32 {
     setPropC(n, "buffer", V_NULL);
     setPropC(n, "loop", V_FALSE);
     return n;
+}
+fn makeAudioBuffer(raw_len: u32) u32 {
+    const len: u32 = @intCast(@max(0, toI32(raw_len)));
+    const b = newPlain();
+    setPropC(b, "length", fb(@floatFromInt(len)));
+    setPropC(b, "sampleRate", fb(44100.0));
+    setPropC(b, "numberOfChannels", fb(1.0));
+    setPropC(b, "getChannelData", mkB(@intFromEnum(B.au_get_channel)));
+    if (GLREAL_ON) audioRegisterNode(b, 5, len, fb(44100.0));
+    return b;
 }
 fn makeAudioCtx() u32 {
     const a = newPlain();
@@ -3513,23 +3905,18 @@ fn makeAudioCtx() u32 {
     setPropC(a, "createBuffer", mkB(@intFromEnum(B.au_create_buffer)));
     setPropC(a, "resume", mkB(@intFromEnum(B.au_resume)));
     setPropC(a, "close", mkB(@intFromEnum(B.au_close)));
+    if (GLREAL_ON) audioRegisterCtx(a, dest);
     return a;
 }
 fn biAudio(ctx: u32, id: B, argc: u32) u32 {
     const a0 = argAt(argc, 0);
+    if (GLREAL_ON) audioOnBuiltin(ctx, id, argc);
     switch (id) {
         .au_create_gain => return makeAudioNode(1),
         .au_create_osc => return makeAudioNode(2),
         .au_create_biquad => return makeAudioNode(3),
         .au_create_bufsrc => return makeAudioNode(4),
-        .au_create_buffer => {
-            const b = newPlain();
-            setPropC(b, "length", a2(argc));
-            setPropC(b, "sampleRate", fb(44100.0));
-            setPropC(b, "numberOfChannels", fb(1.0));
-            setPropC(b, "getChannelData", mkB(@intFromEnum(B.au_get_channel)));
-            return b;
-        },
+        .au_create_buffer => return makeAudioBuffer(a2(argc)),
         .au_resume => { setPropC(ctx, "state", newStrBytes("running")); return V_UNDEF; },
         .au_close => { setPropC(ctx, "state", newStrBytes("closed")); return V_UNDEF; },
         .au_connect, .au_disconnect, .au_start, .au_stop => return V_UNDEF,
@@ -3815,6 +4202,7 @@ fn callBuiltin(id: B, thisv: u32, argc: u32) u32 {
         .au_close, .au_connect, .au_disconnect, .au_start, .au_stop, .au_set_value, .au_linear_ramp,
         .au_exp_ramp, .au_set_target, .au_get_channel => {
             if (id == .au_set_value or id == .au_linear_ramp or id == .au_exp_ramp or id == .au_set_target) {
+                if (GLREAL_ON) audioOnParamSched(thisv, id, argc, a0);
                 if (kindOf(thisv) == K_OBJ or kindOf(thisv) == K_IFACE) setPropC(thisv, "value", fb(numOf(a0)));
                 return V_UNDEF;
             }
@@ -5754,7 +6142,7 @@ fn opUn(op_in: i64, a: u32) u32 {
         2 => return if (truthy(a)) V_FALSE else V_TRUE,
         3 => return mkInt64(~@as(i64, toI32(a))),
         4 => {
-            const t: []const u8 = if (a == V_UNDEF) "undefined" else if (a == V_NULL) "object" else if (a == V_TRUE or a == V_FALSE) "boolean" else if (kindOf(a) == K_STR) "string" else if (kindOf(a) == K_CLOSURE) "function" else "number";
+            const t: []const u8 = if (a == V_UNDEF) "undefined" else if (a == V_NULL) "object" else if (a == V_TRUE or a == V_FALSE) "boolean" else if (kindOf(a) == K_STR) "string" else if (kindOf(a) == K_CLOSURE or isBuiltin(a)) "function" else "number";
             return newStrBytes(t);
         },
         else => return V_UNDEF,
