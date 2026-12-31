@@ -413,6 +413,26 @@ legacy rounds away a differing value. It is the **`exp` kernel inside `damp`**:
   trace therefore supports the existing fastmath opt-in limitation, not a
   default-path or lowering failure.
 
+### Drift over a race-length run (E10.4d follow-up)
+
+Fast `exp` inside `damp` is used in state-carrying smoothing paths (steering,
+speed and camera damping), so a small kernel difference moves the game state
+and the deterministic run follows a slightly different trajectory. This is
+trajectory divergence, not an accumulating error in the `exp` kernel. Extending
+the SSA PLAY run with all six fast kernels to tick 3600 gives: at tick 278
+`uView` element-12 delta `+2.3841858e-7`, `uPlayerPos` x delta `-4.1723251e-7`,
+31 pixel diffs (`0.015767%`, worst channel delta `43/255`); at tick 285
+`+2.9802322e-7`, `-4.7683716e-7`, 3 pixel diffs (`0.001526%`, `50/255`); at tick
+900 `+2.0861626e-7`, `-2.9057264e-7`, 0 pixel diffs (`0%`, `0/255`); at tick 1800
+`-1.6391277e-6`, `+2.6971102e-6`, 0 pixel diffs (`0%`, `0/255`); at tick 2700
+`-2.2947788e-6`, `+3.7103891e-6`, 1 pixel diff (`0.000509%`, `1/255`); and at
+tick 3600 `+3.5762787e-7`, `-4.7683716e-7`, 0 pixel diffs (`0%`, `0/255`). Old and
+fast trace record counts matched at every sample (764, 764, 848, 826, 1016 and
+864 records; 231, 231, 262, 261, 313 and 277 draws), so draw structure stayed
+identical; the picture stays visually equal over a race length (zero or one
+pixel differs at ticks 900-3600, with worst channel delta `1/255` at tick 2700).
+Fast math is opt-in only and must never be treated as a pixel-identical path.
+
 ## Route state finding (resolved in E10.4c: harness artifact)
 
 The old MENU-run difference was a harness artifact, not an SSA input bug. The
