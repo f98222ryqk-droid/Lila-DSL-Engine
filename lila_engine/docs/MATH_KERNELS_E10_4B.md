@@ -274,6 +274,145 @@ Plain statement (PLAY run):
   replacement path would need Sanad's explicit acceptance of these PLAY-run
   numbers.
 
+## PLAY trace (E10.4d)
+
+E10.4d closes the PLAY trace gap for the SSA route. It is evidence only: no
+cart, engine, Wasm product, gate, pin, golden or default change. Temporary
+trace-enabled SSA Wasm builds were made with the existing script
+(`--ssa --trace` 7,974,738 B and `--ssa --fastmath --trace` 8,053,597 B) and
+kept untracked while capturing; the shipped Wasm files still report
+`traceEnabled=false`. The same compare harness seeds `nameInput=COMPARE`, steps
+the fixed 60 Hz input script and captures the DOMJS GL trace (764 records per
+frame) plus the 512x384 framebuffer at ticks 278 and 285.
+
+| tick | state hash old / fast | trace records old / fast | pixel diffs |
+|---|---|---:|---:|
+| 278 | `84BE7EB54E261B98` / `601D12E35D1742C8` | 764 / 764 | 31 |
+| 285 | `B87500310EE2CF36` / `84B79DE0F0D452A2` | 764 / 764 | 3 |
+
+The pixel counts and values match E10.4c exactly (tick 278: 31 px; tick 285:
+3 px), confirming the trace build renders the same PLAY frames.
+
+### Trace diff at ticks 278 and 285
+
+| tick | differing GL records | differing uniforms (uploads) | differing matrices | draws with differing state |
+|---|---:|---|---|---:|
+| 278 | 40 = 39 `uniformMatrix4fv` + 1 `uniform3f` | `uView` 2/2 calls, `uModel` 37/226 calls, `uPlayerPos` 1/1 call | `uView`, `uModel` (`uProj` 2/2 identical) | 231 / 231 |
+| 285 | 55 = 54 `uniformMatrix4fv` + 1 `uniform3f` | `uView` 2/2 calls, `uModel` 52/226 calls, `uPlayerPos` 1/1 call | `uView`, `uModel` (`uProj` 2/2 identical) | 231 / 231 |
+
+- Both frames have the same 231 draw calls, same programs, same buffers, same
+draw modes/counts/offsets, same `uColor` uploads and same other GL state. Every
+draw sees the changed `uView` and `uPlayerPos`; 37 draws at tick 278 and 52 at
+tick 285 also see a changed `uModel`. No draw command, program or buffer record
+differs.
+- First differing record: trace index 3, `uniformMatrix4fv` `u:uView`. At tick
+  278 its differing elements are 1 (`-0.0018858828116208315` old vs
+  `-0.001885883742943406` fast), 2 (`0.012951000593602657` vs
+  `0.01295100711286068`), 8 (`-0.013087588362395763` vs
+  `-0.013087594881653786`) and 12 (`0.5035812258720398` vs
+  `0.5035814642906189`; delta `2.3841858e-7`). At tick 285 the same four
+  elements differ, with element 12 `0.5098848342895508` vs `0.5098851323127747`
+  (delta `2.9802322e-7`). All other `uView` elements are bit-identical.
+- `uModel` differences begin at draw 131 in both frames (the first differing
+  matrix call is at trace index 436). The largest element delta over the
+  differing `uModel` calls is element 12: `4.7683716e-7` at tick 278
+  (`-1.4561138153076172` vs `-1.4561142921447754`) and `5.9604645e-7` at tick
+  285 (`-1.0420000553131104` vs `-1.042000651359558`).
+- `uPlayerPos` x is `-0.891304612159729` (old, `0xbf642c8a`) vs
+  `-0.8913050293922424` (fast, `0xbf642c91`), delta `-4.1723251e-7`, at tick
+  278; at tick 285 it is `-0.7507672905921936` vs `-0.7507677674293518`,
+  delta `-4.7683716e-7`.
+- Exact cart expression behind the first differing value: `render()` PLAY
+  branch computes the view with `M2.lookAt(eyeCamA, tgtCamA, UPV)`
+  (`turbo_rush_source.html` line 3540), with
+  `eyeA[0] = px * .55 - steer * .45` (line 3520) and `tgtA[0] = px * .8` (line
+  3523). `px` is integrated from `steer` at line 3040, and `steer` is damped
+  at line 3038 with `damp(rate, dt)`. `damp` is
+  `const damp = (rate, dt) => 1 - Math.exp(-rate * dt)` (line 718). The
+  upstream `Math.exp` fast-kernel difference is therefore what moves the
+  camera and `uView`; the same drift is visible directly in `uPlayerPos`
+  (`gl.uniform3f(ug.player, px, playerY, 0)`, line 3557).
+
+### Tick-278 override test
+
+At tick 278 the fast page's matrix uploads were replaced with the old values
+from the old trace (all 2/2 `uView` uploads and all 226/226 `uModel` uploads
+were applied in the wrapper):
+
+| fast -> old swap | pixels vs old | pixels vs fast | `(62,42)` after swap |
+|---|---:|---:|---|
+| `uView` only | 1 (at `(276,50)`, 1/255) | 30 | `[158,160,163,255]` (old value restored) |
+| `uModel` only | 31 | 0 | `[200,201,199,255]` (fast value kept) |
+
+- Old `(62,42)` is `[158,160,163,255]`; fast is `[200,201,199,255]` (43/255 on
+  red). Replacing the fast `uView` with old removes 30 of the 31 changed pixels
+  and restores `(62,42)` exactly; one pixel `(276,50)` remains at 1/255 because
+  the fast `uPlayerPos`/`uModel` uploads were not swapped. Keeping fast `uView`
+  and replacing every fast `uModel` with old keeps all 31 changed pixels and
+  matches the fast frame exactly (0 pixels differ from fast). **`uView` carries
+  the 31-pixel frame, including the 43/255 at `(62,42)`; `uModel` carries none
+  of those 31 pixels.**
+
+### What is drawn at `(62,42)` and `(491,221)`
+
+Per-draw `readPixels` after every draw (same raw WebGL coordinates used by the
+framebuffer diff) attributes the final pixels as follows:
+
+- Tick 278, `(62,42)`: draw 3 of 231,
+  `draw(GRND.edgeL, IDENT, C.white, 1, 1)` (`turbo_rush_source.html` line 3579),
+  the left white road-edge stripe on the ground program. It is a partial
+  coverage blend over road `[73,78,90,255]`: old `[158,160,163,255]`, fast
+  `[200,201,199,255]`. The same draw 3 produces `(62,42)` at tick 285
+  (`[242,242,235,255]`).
+- Tick 285, `(491,221)`: draw 53 of 231, the top leaf tier `G.box` of a scenery
+  tree, `draw(G.box, M2.ts(s.x, 3.6*s.s, s.z, 1.3*s.s, 1.3*s.s, 1.3*s.s),
+  s.leaf)` (line 3597), tree at `x=20.51, z=-15.67` with leaf colour
+  `[0.180,0.620,0.310]`; it blends over `GRND.grassR` (draw 1). Old
+  `[42,115,58,255]`, fast `[56,138,70,255]` (50/255 on red).
+
+### Why SSA crosses thresholds in PLAY when legacy does not
+
+The answer is not that the two builds call the kernels on different values and
+legacy rounds away a differing value. It is the **`exp` kernel inside `damp`**:
+
+| route, all six fast, through tick 285 | sin | cos | tan | atan2 | exp | log |
+|---|---:|---:|---:|---:|---:|---:|
+| SSA calls / bit-diff calls | 15,190 / 3,516 | 8,313 / 1,174 | 285 / 0 | 0 / 0 | **5,415 / 847** | 0 / 0 |
+| SSA max abs diff | 1.1920929e-7 | 1.1920929e-7 | 0 | 0 | **3.5762787e-7** | 0 |
+| legacy calls / bit-diff calls | 2,670 / 876 | 353 / 16 | 285 / 0 | 0 / 0 | **0 / 0** | 0 / 0 |
+| legacy max abs diff | 1.1920929e-7 | 5.5636107e-8 | 0 | 0 | **0** | 0 |
+
+- The SSA fast run makes 5,415 fast `exp` calls by tick 285; 847 are
+  bit-different from the current path, with max same-sign ULP 6 and max absolute
+  difference `3.5762786865234375e-7` (`0x34c00000`) at input
+  `-0.24999995529651642` (`0xbe7ffffd`, about `-0.25 = rate * dt` for
+  `damp(15, 1/60)`). `damp` feeds steering (`line 3038`), speed (`line 3022`),
+  camera follow (`lines 3529-3531`), and other damping; the tiny per-step
+  difference accumulates into `px` (`uPlayerPos` delta `-4.17e-7` at tick
+  278), then into the camera/`uView` (first GL difference at trace index 3),
+  crossing MSAA/coverage boundaries and changing 31 pixels at tick 278 and 3
+  pixels at tick 285.
+- Per-kernel isolation at tick 278 proves `exp` is sufficient and `sin`/`cos`
+  alone are not: SSA with only `?fastmath=exp` reproduces exactly 31 changed
+  pixels vs old, including `(62,42)` `[200,201,199,255]` (state hash
+  `CCC9FE2D64466F22`); SSA with only `sin,cos` (no `exp`) has **0 changed
+  pixels** vs old at tick 278 (state hash `1AF4F839A85290FC`, `(62,42)` stays
+  `[158,160,163,255]`).
+- The legacy all-six fast run makes **0** fast `exp` calls (`tan` also 0
+  diffs), so its differing `sin`/`cos` calls (including coin bob and traffic
+  lean) do not create the `damp`/simulation drift; legacy old vs fast at ticks
+  278 and 285 has 0 changed pixels, and E10.4c measured 0/900 frames changed.
+  This is the measured reason the same PLAY state shows threshold crossings on
+  SSA and none on legacy. The earlier E10.4b table's note that `exp` was
+  bit-identical on SSA does not describe this PLAY trace; the 5,415-call,
+  847-bit-diff measurement above is the direct trace result.
+- No SSA math-lowering defect was found: draw order, programs, buffers, `uProj`,
+  matrices' structure and all other uniforms are identical; the differences are
+  bounded fast-kernel precision differences (`exp` <= 6 ULP, `sin`/`cos`
+  <= `1.1920929e-7`), and default math (old both routes) is unchanged. The
+  trace therefore supports the existing fastmath opt-in limitation, not a
+  default-path or lowering failure.
+
 ## Route state finding (resolved in E10.4c: harness artifact)
 
 The old MENU-run difference was a harness artifact, not an SSA input bug. The
