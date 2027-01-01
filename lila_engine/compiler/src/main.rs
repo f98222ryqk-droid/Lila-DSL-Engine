@@ -953,7 +953,7 @@ fn main() {
         "vdg" => {
             // Slice E9: frontend-agnostic VDG static validator.
             //   lilac vdg --left <file> [--right <file>] [--frontend-left F] [--frontend-right F]
-            //             [--json FILE] [--strict] [--max-mappings N]
+            //             [--json FILE] [--strict] [--max-mappings N] [--repair]
             let get = |name: &str| -> Result<Option<String>, String> { flag_value(&args, name) };
             let left_path = match get("--left") {
                 Ok(Some(v)) => Some(v),
@@ -961,7 +961,7 @@ fn main() {
                 Err(e) => { eprintln!("error: {}", e); std::process::exit(2); }
             };
             let Some(left_path) = left_path else {
-                eprintln!("usage: lilac vdg --left <file> [--right <file>] [--frontend-left F] [--frontend-right F] [--json FILE] [--strict]");
+                eprintln!("usage: lilac vdg --left <file> [--right <file>] [--frontend-left F] [--frontend-right F] [--json FILE] [--strict] [--repair]");
                 std::process::exit(2);
             };
             let right_path = match get("--right") {
@@ -973,6 +973,7 @@ fn main() {
             let json_path = match get("--json") { Ok(v) => v, Err(e) => { eprintln!("error: {}", e); std::process::exit(2); } };
             let strict = args.iter().any(|a| a == "--strict");
             let per_function = args.iter().any(|a| a == "--per-function");
+            let repair = args.iter().any(|a| a == "--repair");
             let (lm, lfe) = match load_vdg_module(&left_path, fe_left.as_deref()) {
                 Ok(v) => v,
                 Err(e) => { eprintln!("error: {}", e); std::process::exit(1); }
@@ -986,8 +987,9 @@ fn main() {
             let mut out = opt::vdg::render_module_text(&left_vdg);
             let mut pair_rep: Option<opt::vdg::TierReport> = None;
             let mut right_vdg: Option<opt::vdg::VdgModule> = None;
+            let mut repairs: Vec<opt::vdg::AutoRepair> = Vec::new();
             if let Some(rp) = right_path.as_deref() {
-                let (rm, rfe) = match load_vdg_module(rp, fe_right.as_deref()) {
+                let (mut rm, rfe) = match load_vdg_module(rp, fe_right.as_deref()) {
                     Ok(v) => v,
                     Err(e) => { eprintln!("error: {}", e); std::process::exit(1); }
                 };
@@ -995,11 +997,21 @@ fn main() {
                     for d in ds { eprintln!("{}", d.render()); }
                     std::process::exit(1);
                 }
+                if repair {
+                    match opt::vdg::auto_repair_modules(&lm, &mut rm, opt::vdg::MAX_AUTO_REPAIR_PASSES) {
+                        Ok(o) => { repairs = o.repairs; }
+                        Err(e) => { eprintln!("error: {}", e); std::process::exit(3); }
+                    }
+                    if let Err(ds) = lila_ssa::verify(&rm) {
+                        for d in ds { eprintln!("{}", d.render()); }
+                        std::process::exit(1);
+                    }
+                }
                 let right_lifter = opt::vdg::lifter_for(rfe);
                 let right = right_lifter.lift(rp, &rm);
                 out.push_str(&opt::vdg::render_module_text(&right));
                 let rep = opt::vdg::compare(&left_vdg, &right);
-                out.push_str(&opt::vdg::render_pair_text(&left_vdg, &right, &rep));
+                out.push_str(&opt::vdg::render_pair_text(&left_vdg, &right, &rep, &repairs));
                 if let Ok(Some(maxn)) = get("--max-mappings") {
                     if let Ok(n) = maxn.parse::<usize>() {
                         // rendering cap is 200; text only note for callers
@@ -1021,7 +1033,7 @@ fn main() {
             } else { None };
             print!("{}", out);
             if let Some(jp) = json_path {
-                let js = opt::vdg::render_json(&left_vdg, right_vdg.as_ref(), pair_rep.as_ref(), per_rows.as_deref());
+                let js = opt::vdg::render_json(&left_vdg, right_vdg.as_ref(), pair_rep.as_ref(), per_rows.as_deref(), &repairs);
                 if let Err(e) = std::fs::write(&jp, js) {
                     eprintln!("error: cannot write '{}': {}", jp, e);
                     std::process::exit(1);

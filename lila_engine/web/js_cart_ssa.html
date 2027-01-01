@@ -91,7 +91,33 @@ const ERR_NAMES = {
 const q = new URLSearchParams(location.search);
 const compareMode = q.get("compare") === "1";
 const cartUrl = q.get("cart") || "turbo_rush_ssa_html.libyte";
-const wasmUrl = q.get("wasm") || "lila_domjs_ssa.wasm";
+// E10.4b: ?fastmath=1 selects the opt-in wasm and enables all six E10.4
+// pure-f32 kernels; ?fastmath=sin,cos,t... enables only the named kernels.
+// Default/off loads the same wasm bytes as before.
+const FM_KERNELS = ["sin", "cos", "tan", "atan2", "exp", "log"];
+const fastmathParam = q.get("fastmath");
+let fastmathMask = 0;
+const fastmathBad = [];
+if (fastmathParam === "1") fastmathMask = 0x3F;
+else if (fastmathParam) {
+  for (const raw of fastmathParam.split(",")) {
+    const name = raw.trim();
+    if (!name) continue;
+    const idx = FM_KERNELS.indexOf(name);
+    if (idx >= 0) fastmathMask |= (1 << idx); else fastmathBad.push(name);
+  }
+}
+const fastmathKernels = FM_KERNELS.filter((_, i) => (fastmathMask & (1 << i)) !== 0);
+const fastmathRequested = fastmathMask !== 0;
+const fastmathLabel = fastmathParam === "1" ? "sin/cos/tan/atan2/exp/log" : fastmathKernels.join(",");
+const fastmathSuffix = fastmathRequested ? (fastmathParam === "1" ? " (?fastmath=1)" : " (?fastmath=" + fastmathLabel + ")") : "";
+const ftraceRequested = q.get("ftrace") === "1";
+let wasmUrl = q.get("wasm") || "lila_domjs_ssa.wasm";
+if (fastmathRequested) {
+  if (wasmUrl === "lila_domjs_ssa.wasm") wasmUrl = "lila_domjs_ssa_fastmath.wasm";
+  else if (wasmUrl === "lila_domjs_glreal.wasm") wasmUrl = "lila_domjs_glreal_fastmath.wasm";
+}
+let fastmathActive = false;
 const targetFrames = q.has("frames") ? Math.max(0, Math.floor(Number(q.get("frames")))) : null;
 // Slice E5 clock API: optional initial performance.now() origin (ms), set by a
 // host/compare harness before load (window.__JS_CLOCK_ORIGIN__). The cart reads
@@ -480,6 +506,23 @@ function makeGlBridge(gl) {
   };
 }
 
+function fastmathStats() {
+  if (!ex || typeof ex.lila_fastmath_stats_ptr !== "function" || typeof ex.lila_fastmath_stats_n !== "function") return null;
+  const ptr = ex.lila_fastmath_stats_ptr() >>> 0;
+  const n = ex.lila_fastmath_stats_n() >>> 0;
+  if (!ptr || n !== 60) return null;
+  return Array.from(new Uint32Array(ex.memory.buffer, ptr, n));
+}
+function fastmathTrace(on) {
+  if (!ex || typeof ex.lila_fastmath_trace_set !== "function") return false;
+  ex.lila_fastmath_trace_set(on ? 1 : 0);
+  return true;
+}
+function fastmathStatsReset() {
+  if (!ex || typeof ex.lila_fastmath_stats_reset !== "function") return false;
+  ex.lila_fastmath_stats_reset();
+  return true;
+}
 function stepFrame(mask) {
   if (glBridge && glBridge.beginFrame) glBridge.beginFrame();
   ex.lila_input_set(mask >>> 0);
@@ -543,6 +586,8 @@ function readState() {
   return {
     frame: currentFrame(),
     framesRun,
+    fastmath: fastmathActive,
+    wasmUrl,
     width: w,
     height: h,
     jsActive,
@@ -904,6 +949,7 @@ function livePublish() {
     dom: { nodes: live.nodeCount, cssRules: live.cssRuleCount, snapshotLen: live.snapshotLen, canvasHandle: live.canvasHandle },
     input: { pointer: live.counts.pointer, click: live.counts.click, key: live.counts.key, input: live.counts.input },
     hash: stateHashHex(), frame: currentFrame(), jsActive,
+    fastmath: { requested: fastmathRequested, active: fastmathActive, wasmUrl, mask: fastmathMask, kernels: fastmathKernels },
     domText: (id) => domText(id),
     domTextSelector: (sel) => domTextSelector(sel),
     domClassCount: (cls, excl) => domClassCount(cls, excl),
@@ -993,6 +1039,8 @@ function diagRefresh(force) {
   const fmtAge = (t) => t ? ((now - t) / 1000).toFixed(2) + "s ago" : "never";
   const lines = [
     "LILA DIAG (?diag=1)",
+    "math path: " + (fastmathActive ? "E10.4 fast kernels (" + fastmathLabel + ")" : "current path") + fastmathSuffix,
+    "wasm: " + wasmUrl,
     "ctxLost: " + lost + " | hostFlag: " + String(hostContextLost),
     "canvas: " + cv.width + "x" + cv.height + " css " + window.innerWidth + "x" + window.innerHeight,
     "dpr: device " + rawDpr + " eff " + effectiveDpr() + " cap " + (dprCap === null ? "none" : dprCap) + (iosUA ? " (iOS)" : "") + (dprCapExplicit !== null ? " (?dpr=" + dprCapExplicit + ")" : ""),
@@ -1045,7 +1093,7 @@ function updateHud() {
   if (hudEls.frame) hudEls.frame.textContent = String(s.frame);
   if (hudEls.hash) hudEls.hash.textContent = s.stateHash;
   if (hudEls.js) hudEls.js.textContent = s.jsActive ? "browser-JS" : "off";
-  window.__JS_HOST__ = Object.assign({ ready: true, domText, domClassCount, glTrace, glTraceNext }, s);
+  window.__JS_HOST__ = Object.assign({ ready: true, domText, domClassCount, glTrace, glTraceNext, fastmath: fastmathActive, wasmUrl, fastmathStats: () => fastmathStats(), fastmathStatsReset: () => fastmathStatsReset(), fastmathTrace: (on) => fastmathTrace(on) }, s);
   return s;
 }
 
@@ -1132,6 +1180,18 @@ async function initEngine() {
   ]) {
     if (!(need in ex)) fail(`wasm is missing export "${need}" — build web/lila_domjs.wasm with scripts/build_web_js_wasm.sh`);
   }
+  // E10.4b: enable the opt-in E10.4 kernels before any cart init code runs.
+  if (fastmathBad.length) fail(`unknown ?fastmath kernel(s): ${fastmathBad.join(",")} (use sin,cos,tan,atan2,exp,log or 1)`);
+  if (fastmathRequested) {
+    if (typeof ex.lila_fastmath_set_mask !== "function") fail(`?fastmath= needs the opt-in fastmath wasm (loaded ${wasmUrl})`);
+    const fmrc = ex.lila_fastmath_set_mask(fastmathMask) >>> 0;
+    const fmget = typeof ex.lila_fastmath_get_mask === "function" ? (ex.lila_fastmath_get_mask() >>> 0) : fmrc;
+    if (fmrc !== fastmathMask || fmget !== fastmathMask) fail(`fastmath enable failed: mask=${fastmathMask} rc=${fmrc} get=${fmget}`);
+    fastmathActive = true;
+    if (ftraceRequested && typeof ex.lila_fastmath_trace_set === "function") ex.lila_fastmath_trace_set(1);
+  } else {
+    fastmathActive = false;
+  }
   // Slice E7: if the wasm carries the AOT cart hook, arm it before lila_init
   // so init functions and every frame run as native WebAssembly functions.
   // The interpreter fallback stays inside the same module for non-AOT ops.
@@ -1177,7 +1237,7 @@ async function boot() {
   window.__JS_HOST__ = { ready: false };
   if (diagMode) diagInit();
   await initEngine();
-  statusEl.textContent = `wasm ABI ${ex.lila_version()} · ${w}x${h} · ${jsActive ? "browser-JS runtime" : "?"} · ${glReal ? "real WebGL" : "software raster"}`;
+  statusEl.textContent = `wasm ABI ${ex.lila_version()} · ${w}x${h} · ${jsActive ? "browser-JS runtime" : "?"} · ${glReal ? "real WebGL" : "software raster"} · math ${fastmathActive ? "E10.4" : "current"}`;
 
   if (liveMode) { liveBoot(); return; }
 
@@ -1219,6 +1279,9 @@ async function boot() {
         return state;
       },
       read: () => readState(),
+      fastmathStats: () => fastmathStats(),
+      fastmathStatsReset: () => fastmathStatsReset(),
+      fastmathTrace: (on) => fastmathTrace(on),
       domText: (id) => domText(id),
       domTextSelector: (sel) => domTextSelector(sel),
       domClassCount: (cls, excl) => domClassCount(cls, excl),

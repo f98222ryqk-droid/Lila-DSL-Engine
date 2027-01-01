@@ -17,15 +17,15 @@
 //   runtime/src/gen_gates.zig                    the Zig gate harness
 //   runtime/src/gen_host_abi.zig                 the host ABI registry + export pins
 //
-// SPEC_HASH 0xa1a8e9aa0835a304 — FNV-1a over the spec's canonical form; the SAME
+// SPEC_HASH 0x99bcb084393ba0e5 — FNV-1a over the spec's canonical form; the SAME
 // constant is stamped into every artifact and cross-pinned by the gates.
 
 /// FNV-1a over the spec's canonical form (comments/layout excluded).
 /// Cross-pinned: gen_spec_gates.rs reads the Zig registry's copy off disk
 /// and compares; render_gate.sh step 0 greps both files. Drift anywhere
 /// fails a gate, never a rendered pixel.
-pub const SPEC_HASH: u64 = 0xa1a8e9aa0835a304;
-pub const SPEC_HASH_HEX: &str = "a1a8e9aa0835a304";
+pub const SPEC_HASH: u64 = 0x99bcb084393ba0e5;
+pub const SPEC_HASH_HEX: &str = "99bcb084393ba0e5";
 pub const SPEC_FILE: &str = "spec/render_spec.toml";
 pub const PRIM_COUNT: usize = 7;
 pub const STYLE_NODE_COUNT: usize = 5;
@@ -33,6 +33,10 @@ pub const OPCODE_COUNT: usize = 279;
 pub const HOST_ABI_COUNT: usize = 203;
 pub const HOST_ABI_HASH: u64 = 0x55f077ac7f0fc1a3;
 pub const HOST_ABI_HASH_HEX: &str = "55f077ac7f0fc1a3";
+// [spec/render_spec.toml:4112] wire_version latest
+pub const WIRE_VERSION_LATEST: u16 = 21;
+pub const WIRE_VERSION_LEGACY_MIN: u16 = 1;
+pub const WIRE_VERSION_LEGACY_MAX: u16 = 20;
 
 /// Every [[host_intrinsic]] name, spec order. gen_spec_gates.rs pins the
 /// COMMITTED Zig registry against this list — one side can never rot.

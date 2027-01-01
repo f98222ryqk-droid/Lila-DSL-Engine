@@ -4396,3 +4396,670 @@ Heavy gate note: the first `test_turbo_rush_full.sh` run was interrupted by a Cl
   `effects_total` 20299 from E9) because A11 changed `scripts/js_front.mjs`
   HTML/CSS lowering; current old-pipeline values are 243702/244818 and 20486,
   pair is 707/707, 2811/2811, 20486/20486, 0 mismatches. Not caused by A12.2.
+
+## Slice E10.1 — bounded e-graph in the VDG Tier-1 path (2026-12-30)
+
+- `compiler/src/opt/vdg.rs`: Tier-1 observable roots now enter one EGGCORE
+  e-graph per observable at the exact width, saturate under hard caps, and are
+  counted `egraph_proved` only on e-class equality. Any cap marks the observable
+  `egraph_capped` and falls back to the existing VDP/VDP-bounded judge; capped
+  unproved roots get an `EGRAPH-CAPPED` mapping reason. Added `EgDomain` guard
+  rejecting f32/f64/Q24.8 before rule compilation (int/bool only), sound E10
+  rules (distributivity, shift and multiply/divide identities, select and mask
+  normalization), and report fields `egraph_proved`, `egraph_capped`,
+  `vdp_proved`, `vdp_bounded`, `refuted`, `inconclusive`, `rules_applied` per
+  proved root (JSON and text). `equiv.rs` float rule untouched.
+- `tools/omniopt/soul/src/eggcore.rs`: additive `saturate_bounded(deadline,
+  max_iters, max_nodes)` and `rule_applications` counter; old `saturate()` path
+  behavior unchanged. Caps: 6 iterations, 512 e-nodes, 10 ms/observable,
+  5000 ms/module compare.
+- New fixtures `tests/e10/egraph_{a,b}.lila` (3 shape-different integer roots)
+  and `tests/e10/float_{a,b}.lila`; new gate `scripts/test_e10_1.sh`.
+- Measured:
+  - Turbo Rush real pair (lowered cart `.lila` vs
+    `demo/turbo_rush/turbo_rush_source.html`, `lila_dsl` vs `js_html5`):
+    Tier1 **103/103 proved**, egraph_proved=103, egraph_capped=0, vdp_proved=0,
+    vdp_bounded=0, refuted=0, inconclusive=0, mismatches=0, unproved=0; rules
+    per root 0 because the 103 roots are structurally identical. The brief's
+    108/108 is the older A12.2 number; A12.3 host typing changed it and
+    `scripts/test_a12_2.sh` already pins 103.
+  - e10 rule fixture: **3/3** egraph_proved, vdp_proved=0, capped=0,
+    rules_applied 6/7/8; mismatches=0, unproved=0.
+  - huge 600-term balanced expression (wrong right side): egraph_capped=1,
+    egraph_proved=0, node budget 512 hit after 4 iterations, VDP fallback
+    refuted, mapping reason `EGRAPH-CAPPED: node budget 512 exceeded after 4
+    iterations (nodes=512); REFUTED width=32`.
+  - float fixture: egraph_proved=0, tier2 divergent=4 (f32=4). Unit test
+    rejects f32/f64/Q24.8 roots.
+  - `scripts/test_e10_1.sh`: normal PASS=10 FAIL=0; `--sabotage` corrupts root
+    `update@b0.store5`, VDG exits 3 reporting mismatches=1 refuted=1 and names
+    that root REFUTED; gate exits 1.
+- Battery: `cargo test --release` 469 lib + 195 bin pass (2 ignored) with an
+  isolated `TMPDIR` (plain `/tmp` had foreign-user collisions on
+  `/tmp/lila_v23_interop` and include temp dirs, unrelated to this slice);
+  `test_state_gate.sh` 90/90 hashes + 9/9 snapshots; `test_fp_rules.sh` PASS;
+  `render_gate.sh --strict` 26/26 ALL GREEN; `freeze_goldens.sh --check` 124
+  files zero drift; `test_export.sh --checks-only` 34/0 with isolated TMPDIR;
+  `test_vdg_gate.sh` untouched and still FAIL=1 on its known stale Turbo Rush
+  value pins (E9 243155/244271 insts, 20299 effects), all other 21 checks PASS
+  (including Tier1 algebra, Star Catcher, Lua runtime, all 3 sabotage legs).
+- Honest limits: e-graph rules are a fixed subset (no constant folding, no
+  signed div by power-of-two, no div-by-zero/INT_MIN rules); select rules are
+  unit-tested at EGGCORE node level only because LILA-SSA has no select
+  instruction; capped roots may still be proved by VDP fallback (counted
+  vdp_proved, never egraph_proved); `rules_applied` is a per-root count, not
+  per-rule-name breakdown; per-module wall deadline is per `compare()` call.
+  No golden, web cart, generated file, or existing gate script was changed.
+
+## Slice E10.2 — static VDG auto-repair loop (2026-12-30)
+
+- `opt/vdg.rs`: added `AutoRepair`, `AutoRepairOutcome`,
+  `MAX_AUTO_REPAIR_PASSES = 3`, and `auto_repair_modules(pre, post, max)`.
+  Each pass lifts verbatim `pre` and candidate `post` fresh, compares Tier 1,
+  reverts only the owning function of the first REFUTED root via the E2
+  primitive `opt::equiv::restore_verbatim`, and re-verifies from scratch.
+  Repaired roots must be in the final PROVED set; surviving refutes after pass
+  3 return an error naming every root and witness. REFUTED mappings now keep
+  the VDP replay witness (`input=[...] original=... optimised=...`).
+  `TierReport.int_proved_nodes` tracks proved root ids. Added JSON/text
+  `auto_repairs`, `auto_repairs_total` fields.
+- `opt/equiv.rs`: factored the E2 restore into `restore_verbatim` and reused
+  it; E2 behavior unchanged.
+- `lib.rs`: `BuildReport` gains `auto_repairs` and `auto_repairs_total`;
+  `print_build_report` prints the exact `[auto-healed] reverted 'name' to
+  verbatim SSA after tier1 witness at root` lines and `auto_repairs_total=N`;
+  browser compiler JSON adds both fields. Build loop is opt-in via
+  `LILA_E10_2_BUILD_REPAIR=1` because pre/post optimized Turbo CFG produces 26
+  false branch-condition refutes under whole-module VDG; default builds remain
+  byte-identical and keep E2 auto-repair only.
+- `main.rs`: `lilac vdg --repair` opt-in repair mode; default report-only path
+  unchanged so existing gates stay intact. `LILA_E10_2_SABOTAGE=no-revert`
+  makes the revert a no-op for the gate sabotage leg.
+- New fixtures `tests/e10/repair_green_{a,b}.lila`, `repair_{a,b}.lila`,
+  `repair_cap_{a,b}.lila`, `repair_build.lila`; new gate
+  `scripts/test_e10_2.sh`.
+- Measured:
+  - green pair `x*(x+1)` vs `x*x+x`: Tier1 1/1 proved by e-graph,
+    auto_repairs_total=0, exit 0; `lilac build` green cart exit 0,
+    auto_repairs_total=0, no `[auto-healed]` line.
+  - repairable pair `x*(x+1)` vs `x*(x-1)`: exit 0, exactly 1 repair
+    (name update, root update@b0.store5, tier tier1, pass 1, witness
+    input=[1] original=2 optimised=0), re-verified PROVED 1/1, mismatches 0,
+    unproved 0; exact `[auto-healed]` line once.
+  - cap fixture 4 refuted functions: exits 3 after exactly 3 `[auto-healed]`
+    lines, names surviving `r4@b0.store3` with witness.
+  - opt-in build leg (`LILA_E10_2_BUILD_REPAIR=1 LILA_SABOTAGE_FOLD=1` on
+    repair_build.lila `x+(2+3)`): exits 0, one `[auto-healed]` line for
+    update@b0.store5, `auto_repairs_total=1`; E2 summary shows no REFUTED after.
+  - real Turbo Rush pair with `--repair`: exit 0, auto_repairs_total=0, Tier1
+    103/103 proved, egraph_proved=103, egraph_capped=0, vdp_proved=0,
+    vdp_bounded=0, refuted=0, mismatches=0, unproved=0.
+  - `test_e10_2.sh`: normal PASS=11 FAIL=0; `--sabotage` (no-revert) VDG rc=3
+    after 3 passes naming surviving update@b0.store5 with witness; gate exits 1.
+  - unit test `e10_2_repair_cap_exactly_three_and_passes_start_at_one`: pass
+    (3 functions repaired with pass 1,2,3; 4th function errors with exactly 3
+    `[auto-healed]` lines and names f4@b0.ret).
+- Battery: cargo test --release 470 lib + 195 bin pass (2 ignored) with
+  isolated TMPDIR; state gate 90/90 hashes + 9/9 snapshots; fp rules PASS;
+  render gate --strict ALL GREEN; freeze goldens 124 files zero drift; export
+  checks PASS=34 FAIL=0; test_e10_1 normal PASS=10 FAIL=0 and --sabotage rc=1
+  (VDG rc=3 mismatches=1 refuted=1 egraph_proved=2, root
+  update@b0.store5 named REFUTED with witness); test_vdg_gate untouched
+  PASS=21 FAIL=1 on its known stale Turbo Rush value pin.
+- Honest limits: Tier-1 only; whole-function revert; max 3 functions per
+  module run; cannot repair pre-existing verbatim bugs, Tier2 float/Q32
+  divergence, or Tier3 effect order; no code synthesis; default builds do not
+  run the VDG loop unless `LILA_E10_2_BUILD_REPAIR=1` (reason above).
+
+## Slice E10.2b — stable branch-condition origin keys (2026-12-30)
+
+### Before state on main 881b0da (reproduced)
+
+- Turbo Rush build with the loop on (`LILA_JS_JSRT=0 LILA_E10_2_BUILD_REPAIR=1`
+  on the js-lowered cart) exits 1. First pre/post compare reports **34**
+  refuted Tier-1 branch conditions; the loop reverts `__jsf_0`, `__jsf_12`
+  and `__jsf_173` on false alarms after passes 1..3, then fails with **26**
+  surviving refuted observables (the 26 measured before). All 34 are false
+  alarms: 31 from DFE call-index drift in leaf keys, 3 from dead-block
+  renumbering in leaf keys; none is a real semantic difference. Exact list
+  (original root -> post root; original key is the root named on the left):
+  1. `__jsf_0@b0.cond` -> `__jsf_0@b0.cond`: DFE call-index drift (`call11->call10`)
+  2. `__jsf_12@b23.cond` -> `__jsf_12@b23.cond`: DFE call-index drift (`call13->call12`)
+  3. `__jsf_12@b27.cond` -> `__jsf_12@b27.cond`: DFE call-index drift (`call13->call12`)
+  4. `__jsf_12@b33.cond` -> `__jsf_12@b33.cond`: DFE call-index drift (`call13->call12`)
+  5. `__jsf_12@b47.cond` -> `__jsf_12@b47.cond`: DFE call-index drift (`call13->call12`)
+  6. `__jsf_12@b51.cond` -> `__jsf_12@b51.cond`: DFE call-index drift (`call13->call12`)
+  7. `__jsf_12@b57.cond` -> `__jsf_12@b57.cond`: DFE call-index drift (`call13->call12`)
+  8. `__jsf_173@b0.cond` -> `__jsf_173@b0.cond`: DFE call-index drift (`call68->call46`)
+  9. `__jsf_27@b40.cond` -> `__jsf_27@b40.cond`: DFE call-index drift (`call11->call10,call13->call12`)
+  10. `__jsf_29@b10.cond` -> `__jsf_29@b10.cond`: DFE call-index drift (`call11->call10`)
+  11. `__jsf_31@b10.cond` -> `__jsf_31@b10.cond`: DFE call-index drift (`call11->call10,call13->call12`)
+  12. `__jsf_31@b40.cond` -> `__jsf_31@b40.cond`: DFE call-index drift (`call11->call10`)
+  13. `__jsf_44@b1.cond` -> `__jsf_44@b1.cond`: DFE call-index drift (`call11->call10`)
+  14. `__jsf_44@b17.cond` -> `__jsf_44@b17.cond`: DFE call-index drift (`call11->call10`)
+  15. `__jsf_47@b18.cond` -> `__jsf_47@b18.cond`: DFE call-index drift (`call11->call10`)
+  16. `__jsf_47@b25.cond` -> `__jsf_47@b25.cond`: DFE call-index drift (`call11->call10`)
+  17. `__jsf_63@b13.cond` -> `__jsf_63@b10.cond`: block-id drift in leaf labels (`left=(call2:b13.r72 sge call2:b13.r75)`, `right=(call2:b10.r72 sge call2:b10.r75)`)
+  18. `__jsf_63@b19.cond` -> `__jsf_63@b16.cond`: block-id drift in leaf labels (`left=(call2:b19.r85 sge call2:b19.r88)`, `right=(call2:b16.r85 sge call2:b16.r88)`)
+  19. `__jsf_63@b30.cond` -> `__jsf_63@b27.cond`: block-id drift in leaf labels (`left=(call2:b30.r109 sge call2:b30.r112)`, `right=(call2:b27.r109 sge call2:b27.r112)`)
+  20. `__jsf_64@b2.cond` -> `__jsf_64@b2.cond`: DFE call-index drift (`call11->call10`)
+  21. `__jsf_66@b2.cond` -> `__jsf_66@b2.cond`: DFE call-index drift (`call11->call10`)
+  22. `__jsf_66@b69.cond` -> `__jsf_66@b69.cond`: DFE call-index drift (`call11->call10`)
+  23. `__jsf_71@b112.cond` -> `__jsf_71@b112.cond`: DFE call-index drift (`call11->call10`)
+  24. `__jsf_73_c0@b145.cond` -> `__jsf_73_c0@b145.cond`: DFE call-index drift (`call11->call10`)
+  25. `__jsf_73_c2@b30.cond` -> `__jsf_73_c2@b30.cond`: DFE call-index drift (`call11->call10`)
+  26. `__jsf_73_c3@b30.cond` -> `__jsf_73_c3@b30.cond`: DFE call-index drift (`call11->call10`)
+  27. `__jsf_73_c3@b155.cond` -> `__jsf_73_c3@b155.cond`: DFE call-index drift (`call11->call10`)
+  28. `__jsf_73_c3@b528.cond` -> `__jsf_73_c3@b528.cond`: DFE call-index drift (`call11->call10`)
+  29. `__jsf_73_c4@b96.cond` -> `__jsf_73_c4@b96.cond`: DFE call-index drift (`call11->call10`)
+  30. `__jsf_76_c2@b113.cond` -> `__jsf_76_c2@b113.cond`: DFE call-index drift (`call11->call10`)
+  31. `__jsf_86@b0.cond` -> `__jsf_86@b0.cond`: DFE call-index drift (`call11->call10`)
+  32. `__jsf_97@b0.cond` -> `__jsf_97@b0.cond`: DFE call-index drift (`call11->call10,call13->call12`)
+  33. `__jsf_98@b0.cond` -> `__jsf_98@b0.cond`: DFE call-index drift (`call11->call10,call13->call12`)
+  34. `__jsf_99@b0.cond` -> `__jsf_99@b0.cond`: DFE call-index drift (`call11->call10,call13->call12`)
+  Entries 1-8 are the false repairs in passes 1..3 (`__jsf_0`, `__jsf_12`
+  six sites, `__jsf_173`); entries 9-34 are the 26 surviving refutes.
+
+### Root cause and fix
+
+- Call leaf keys included `fn_idx` (`call11`), which DFE compacts to `call10`
+  when a dead function before the callee is removed. Call leaves now use the
+  callee function name and defining register (`call:<name>:r<reg>`). All
+  shared-value leaves now use the defining SSA register (`r<reg>`), not
+  `:b<block>.r<reg>`; DCE/dead-block cleanup does not renumber registers.
+- Branch-condition observables used `(0, obs_idx)` over block order and block
+  key `b<id>.cond`. `VdgFunction.int_observables` now matches on origin strings:
+  branches use `cond:<fn>:r<cond>:then=<anchor>:else=<anchor>`, where anchors
+  identify the guarded continuations from store/array-store destination
+  registers, successor condition registers, return registers, or unconditional
+  edge follow-through, never block ids/names/order. Display root keys for
+  branches are stable (`<fn>@cond:r<cond>:then=...:else=...`). Store/return
+  observables keep ordinal pairing (`ord#N`, counting only stores/returns) so
+  independent-frontend pairs still align; branches do not consume that ordinal.
+- Anti-false-negative fixture `tests/e10/repair_branch_{a,b}.lila` (`x==3` vs
+  `x==4`): report-only VDG exits 3 with Tier1 0/1 proved, 1 refuted, mapping
+  `update@cond:r2:then=store:r4:else=store:r6`, witness `input=[3] original=1
+  optimised=0`. Sabotage env `LILA_E10_2B_SABOTAGE=operator-only` matches by
+  operator shape only; the fixture slips through as PROVED 1/1, marker prints,
+  and `scripts/test_e10_2b.sh --sabotage` exits 1.
+- VDP fix: the fixture exposed an existing unsound affine proof in
+  `tools/omniopt/rust/crates/omniopt-vdp/src/lib.rs`; `affine_norm` evaluated
+  `x==3` and `x==4` at probes 0/1 and normalized both to constant 0. `affine_norm`
+  now rejects subtrees containing `Icmp`/`Select`; they go through congruence or
+  exhaustive/witness checking, so genuine condition differences refute.
+- `lib.rs` adds `auto_vdg_tier1_total/proved/refuted` to `BuildReport` and
+  prints `auto_vdg_tier1_proved=P auto_vdg_tier1_total=T auto_vdg_refuted=R`;
+  loop remains opt-in via `LILA_E10_2_BUILD_REPAIR=1` (not flipped default).
+- New files: `tests/e10/repair_branch_{a,b}.lila`, `scripts/test_e10_2b.sh`.
+  `scripts/test_vdg_gate.sh`, existing gate pins, goldens, web carts and
+  generated files were not edited.
+
+### After (measured on this tree)
+
+- Turbo build loop on, DFE off (whole module, 103 observables): exit 0,
+  `auto_repairs_total=0`, `auto_vdg_tier1_proved=103 auto_vdg_tier1_total=103
+  auto_vdg_refuted=0`, no `[auto-healed]` line.
+- Default DFE Turbo build loop on: exit 0, `auto_repairs_total=0`, 0 refuted,
+  `auto_vdg_tier1_proved=100 auto_vdg_tier1_total=100` (22 unreachable functions
+  removed by DFE held 3 observables), no `[auto-healed]` line.
+- Real Turbo Rush pair with `--repair`: exit 0, `auto_repairs_total=0`, Tier1
+  **103/103 proved**, `egraph_proved=103`, refuted=0, mismatches=0, unproved=0.
+- Genuine branch fixture normal: exit 3, Tier1 0/1 proved, 1 refuted, mapping
+  named with witness; sabotage: exit 0 with 1/1 PROVED and landed marker, gate
+  exits 1.
+- `scripts/test_e10_2b.sh`: normal **PASS=8 FAIL=0**; `--sabotage` rc=1.
+- Unit test `e10_2b_branch_origin_key_stable_and_genuine_diff_refuted`: key
+  equal across block renumber 0 vs 100; `x==3` vs `x==4` refuted by name.
+- Default build byte-identical: `freeze_goldens.sh --check` **124 files, zero
+  drift**; state gate 90/90 hashes + 9/9 snapshots.
+- What comparison still cannot see: branch keys use SSA register identity and
+  guarded-continuation anchors, not source AST/line ids, so two independent
+  frontends must produce the same SSA register layout for branch keys to match;
+  store/return pairing remains ordinal and would drift if a future pass
+  reorders/removes stores or returns; the SSA optimizer currently has no
+  if-conversion, select formation, block merging or loop rotation, so anchors
+  are proven stable for DFE, DCE, branch folding and dead-block removal only;
+  and pair `--repair` can revert a whole function to the left file, so
+  cross-file genuine differences must be checked report-only.
+- Battery: `cargo test --release` 471 lib + 195 bin pass (2 ignored);
+  `test_state_gate.sh` 90/90 hashes + 9/9 snapshots; `test_fp_rules.sh` PASS;
+  `render_gate.sh --strict` ALL GREEN; `freeze_goldens.sh --check` 124 files
+  zero drift; `test_export.sh --checks-only` PASS=34 FAIL=0;
+  `test_vdg_gate.sh` PASS=21 FAIL=1 (known stale Turbo Rush report pin only:
+  expects insts 243155/effects 20299 vs generated 243702/20486; Tier1 pair
+  707/707 proved); `test_e10_1.sh` normal PASS=10 FAIL=0 and `--sabotage` rc=1
+  (VDG rc=3 refuted=1 root update@b0.store5 with witness); `test_e10_2.sh`
+  normal PASS=11 FAIL=0 and `--sabotage` rc=1 (VDG rc=3 after 3 passes,
+  survivor update@b0.store5 named); `test_e10_2b.sh` normal PASS=8 FAIL=0 and
+  `--sabotage` rc=1 (fixture slips through PROVED 1/1, gate exits 1).
+
+## Slice E10.2c — flips the static VDG repair loop ON by default (2026-12-30)
+
+- `compiler/src/lib.rs`: the E10.2 build loop now runs by default. The env var
+  is an opt-out: `LILA_E10_2_BUILD_REPAIR=0` (case-insensitive `false`, `no`,
+  `off` also accepted) skips the whole-module VDG compare; unset or `1` runs
+  it. The pair verifier (`lilac vdg --repair`) is unchanged.
+- New fixture `tests/e10/repair_build_cap.lila`: four functions f1..f4 reached
+  from update, each with a foldable integer expression; with test-only
+  `LILA_SABOTAGE_FOLD=1` all four refute, so the default build repairs f1..f3
+  and fails after the 3-pass cap naming surviving f4@b0.store5.
+- New gate `scripts/test_e10_2c.sh` (normal PASS=7 FAIL=0): default Turbo build
+  (no env) reports Tier1 100/100 proved, 0 refuted, auto_repairs_total=0, no
+  `[auto-healed]`, and is byte-identical (sha256
+  `0ae891842bbcf9d14c844d7bb82a41862c5706b09ac4b71ae488e87acc9f99a1`) to the
+  opt-out build, which reports `auto_vdg_tier1_total=0`; repairable
+  `repair_build.lila` repairs once (`update@b0.store5`) and re-verifies Tier1
+  1/1; broken `repair_build_cap.lila` exits 1 after exactly 3 `[auto-healed]`
+  lines with surviving `f4@b0.store5` and witness `input=[0] original=5
+  optimised=6`; opt-out completes the broken fixture with total=0 and no
+  `[auto-healed]`. `--sabotage` sets `LILA_E10_2_SABOTAGE=no-revert` on the
+  default-on build: marker lands 3x, build exits 1 after 3 passes naming
+  `update@b0.store5` with witness, gate exits 1.
+- Build cost (same machine, shared VM, same generated Turbo cart):
+  - Before flip (old binary), 9 runs: median 5.9479 s (5.4711-6.9430); after
+    flip (new binary), 9 runs: median 6.2748 s (5.4725-7.4834); interleaved
+    pair median delta +0.1282 s (+2.1%), mean +0.0737 s.
+  - Same-binary loop ON vs OFF, 12 alternating pairs: ON median 6.0513 s, OFF
+    median 5.6631 s; pair median delta +0.3133 s, mean +0.1119 s; internal
+    compiler timer median 5864.6 ms ON vs 5502.1 ms OFF (+211.8 ms median,
+    +80.4 ms mean). Honest trade-off: the loop adds about 0.1-0.3 s wall
+    (~1-5%) on a ~5.7-6.0 s Turbo build; every build now pays one whole-module
+    VDG Tier-1 compare and can fail loudly on a natural refute after 3 passes
+    instead of shipping it on the E2 path. Opt-out unblocks such a build. It
+    still cannot catch Tier-2 float/Q32 divergence, Tier-3 effect order,
+    verbatim-lowering bugs, or independent-frontend key drift; it reverts
+    whole functions only (max 3) and never synthesizes code.
+- Battery on branch: `cargo test --release` 471 lib + 195 bin pass (2 ignored);
+  `test_state_gate.sh` 90/90 hashes + 9/9 snapshots; `test_fp_rules.sh` PASS;
+  `render_gate.sh --strict` ALL GREEN; `freeze_goldens.sh --check` 124 files
+  zero drift; `test_export.sh --checks-only` PASS=34 FAIL=0;
+  `test_vdg_gate.sh` unchanged PASS=21 FAIL=1 (known stale Turbo Rush pin
+  only; Tier1 707/707); `test_e10_1.sh` 10/0 + sabotage rc=1; `test_e10_2.sh`
+  11/0 + sabotage rc=1; `test_e10_2b.sh` 8/0 + sabotage rc=1;
+  `test_e10_2c.sh` 7/0 + sabotage rc=1. No golden hashes, existing gate
+  assertions, rules/opcodes, or other lanes' rows were changed.
+
+## Slice E10.3a — opt-in exact fast Q32.32 mul/div + constant-divisor magic (2026-12-30)
+
+- New standalone library `runtime/src/q32_fast.zig` (opt-in only; nothing in
+  default build/q32.zig/VM/AOT/compiler/opcodes/wire imports it). Rounding rule
+  everywhere: **round-to-nearest-even (RNE) on the magnitude**, then sign and
+  saturate to i64 raw range. Widening reference lives only in
+  `runtime/src/q32_fast_probe.zig` (`refMul` i128 product, `refDiv` u128
+  `(abs(a)<<32)/abs(b)`, one RNE step, saturate). Divisor zero returns defined
+  `0` (no trap); overflow saturates; MIN magnitude is `u64(1)<<63`.
+- `mul_q32`: exact 64x64 -> 128 u128 product (one hardware low/high mul; four-
+  limb `mulU64Wide` kept as helper), shift 32, RNE. No float, no `as f32`.
+- `div_q32`: when `abs(a) <= 0xFFFFFFFF` numerator fits u64; clz-normalize
+  divisor/numerator and do one u64 divide when the shifted numerator fits,
+  else one exact u64 divide with exact remainder;`abs(a)` larger uses exact
+  u128 widening divide with exact remainder. No truncating fallback.
+- Constant divisor: Granlund-Montgomery magic multiply-high + shift built at
+  build time for accepted `1 <= |d| <= 65535` raw (d==0 defined zero kind);
+  widths 32/64/128 tried in order, width too small rejected (never inexact).
+  Proof condition checked: `(2^95)*(D-1) < 2^shift`, `M = ceil(2^shift/D)`.
+  Width32 accepts only |d|==1 (2 divisors), width64 none, width128 the other
+  131,068. Common Q32.32 raw constants >65535 (e.g. 1.0 = 1<<32) are outside
+  this slice's accepted magic range and use dynamic `div_q32`; ask Sanad
+  whether to widen to full i64/common literals next.
+- New gate `scripts/test_e10_3a.sh` builds probe with `zig build-exe -O
+  ReleaseFast`. Clean run PASS=4 FAIL=0: fixed 599 mul + 599 div pairs
+  (edges x edges + RNE ties) 0 mismatches; random 262,144 pairs each mul/div,
+  seed 0xe103a5eed, 0 mismatches; exhaustive reduced domain all 65,536 16-bit
+  patterns swizzled into high/low halves of both operands = 65,536 mul +
+  65,536 div pairs, 0 mismatches; constant-divisor whole accepted range
+  1..=65535 both signs = 131,070 divisors, 0 build/proof failures, 1,572,840
+  bit checks, widening true, out-of-range rejected; hard edges include
+  overflow/wraparound, negatives, zero divisor, dividend<divisor,
+  divisor raw 1 and 1.0, MIN negated/-1.0 -> cases_fail=0; total checks
+  mul=328,279 div=1,901,119 total_mismatches=0; default path has no
+  q32_fast reference. `--sabotage` plants 32->31 shift (375 mismatches) and
+  xor-1 magic (20 mismatches); both land, probe rc=1, gate rc=1.
+- Speed (same shared VM, ReleaseFast, 131,072 random cases/pair, 5 interleaved
+  fast/ref pairs, median ns/op; latest gate run): mul 8.86 vs ref 5.24
+  (1.69x slower); div full-range 13.41 vs 14.93 (0.90x, modestly faster);
+  div small-numerator 16.21 vs 15.65 (1.04x slightly slower); const_div
+  divisor 3 magic 14.99 vs 6.44 (2.33x slower). Repeated runs vary ~1.5-2x
+  on shared VM (ranges: mul 1.69-2.07x slower, full-div 0.79-1.00x,
+  small-div 0.75-1.20x, magic 2.3-5.0x slower). Plainly: **mul is not
+  faster than widening reference yet**; full div around parity-to-modestly
+  faster; small div around parity; constant magic slower than compiler-
+  optimized constant reference because of u256 multiply. No speedup claim
+  beyond these measurements.
+- Docs: `docs/Q32_FAST_E10_3A.md`. Battery on branch: `cargo test --release`
+  471 lib + 195 bin pass (2 ignored); `test_state_gate.sh` 90/90 + 9/9;
+  `test_fp_rules.sh` PASS; `render_gate.sh --strict` ALL GREEN 26/26;
+  `freeze_goldens.sh --check` 124 files zero drift; `test_export.sh
+  --checks-only` PASS=34 FAIL=0; `test_e10_1.sh` 10/0 + sabotage rc=1;
+  `test_e10_2.sh` 11/0 + sabotage rc=1; `test_e10_2b.sh` 8/0 + sabotage
+  rc=1; `test_e10_2c.sh` 7/0 + sabotage rc=1; `test_e10_3a.sh` 4/0 +
+  sabotage rc=1; `test_vdg_gate.sh` unchanged PASS=21 FAIL=1 (known stale
+  Turbo Rush pin only). No golden hashes, existing gate assertions,
+  rules/opcodes, wire format, default behavior, or VDG pin changed.
+
+## E10.3a speed follow-up — limb mul + 64x64 magic, no u256 (2026-12-30)
+
+- Same branch `agent/E10.3a`, same COORDINATION row, new commit. No IR
+  lowering, no default build/wiring, no golden hashes, no rules/opcodes, no
+  wire change; `test_vdg_gate.sh` pin untouched.
+- `mul_q32` hot path rewritten limb-based: split both magnitudes into lo/hi
+  32-bit halves, four 64-bit partial products `p00..p11`, explicit mid carries
+  into 96-bit quotient limbs, branchless RNE with guard/sticky/lsb on the
+  discarded low 32 bits (`inc = guard & (sticky | (q_lo & 1))`), branchless
+  `absU64`. The u128 product stays probe reference only. Sabotage modes are
+  comptime specializations (`mul_q32_mode`/`const_div_q32_mode`), so no
+  runtime sabotage branch in the normal hot path.
+- Constant divisor widened to the union: raw `1..=65535` (old) AND Q32.32
+  literals `k<<32` for `k=1..=65535` (new; includes `1<<32`, `3<<32`, largest
+  accepted `65535<<32` = 281,470,681,743,360). No u256 in shipped path: raw
+  magic uses four 64x64->128 partial products and keeps only high terms at
+  `shift>=96`; scaled magic fits 64 bits and uses one 64x64->128 multiply
+  plus shift; `±1.0` is identity/negation with MIN saturation. Proof
+  `NMAX*(D-1) < 2^shift`, `M=ceil(2^shift/D)`; too-small width rejected.
+  Widths over accepted set: width32=4 (raw ±1, scaled ±1.0), width64=131068
+  (scaled k>=2), width128=131068 (raw D>=2).
+- Sabotage: kept bad-shift (32->31, 544 mismatches) and bad-magic (magic LSB
+  xor 1, 18 mismatches); added bad-carry for the new limb code. First try
+  dropped mid carries c1+c2 into q_hi: 0 mismatches because saturation hid
+  it; replaced by dropping the p00 high-word carry into the mid limb -> 126
+  mismatches, probe rc=1, gate rc=1. All three caught.
+- Exactness clean gate PASS=4 FAIL=0: fixed 810 mul + 810 div pairs 0
+  mismatches; random 262,144 each seed 0xe103a5eed 0 mismatches; exhaustive
+  all 65,536 swizzled 16-bit pairs 0 mismatches; constant coverage 262,140
+  accepted divisors, 0 build/proof failures, 3,145,680 bit checks,
+  widening_raw_ok=true, widening_scaled_ok=true, includes_1_0=true,
+  includes_3_0=true, out-of-range rejected; edge cases_fail=0; total checks
+  mul=328,490 div=3,474,170 total_mismatches=0; default path no q32_fast.
+- Speed before -> after (same shared VM, ReleaseFast, 131072 random
+  full-range cases; before 5 interleaved pairs one run, after 3 runs x 11
+  interleaved triples, median ns/op; opt = probe compiler-optimized
+  equivalent; before probe had no opt baseline):
+  - mul: 8.86 vs ref 5.24 (1.69x slower) -> 3.07 vs ref 4.80 and opt 4.76
+    (0.64x / 0.64x, faster). Repeated clean runs: fast 3.07-3.63, ref
+    4.80-6.80, opt 4.76-6.23. **Mul target met on the first attempt of this
+    commit.**
+  - div full: before 13.41 vs ref 14.93 (0.90x) -> 13.31 vs ref 14.28
+    (0.93x) and opt 12.12 (1.10x slower than opt). Repeated fast
+    13.31-17.32, ref 14.28-17.96, opt 12.12-15.73.
+  - div small numerator: before 16.21 vs ref 15.65 (1.04x) -> 15.58 vs ref
+    18.69 (0.83x) and opt 13.29 (1.17x slower than opt). Repeated fast
+    15.58-19.08, ref 16.84-18.69, opt 13.29-16.63; around parity with ref,
+    slower than opt. No div speedup claim beyond these numbers.
+  - const scaled 3.0 (`3<<32`): not in old range -> 1.40 vs ref 5.21 and opt
+    4.04 (0.27x / 0.35x, ~3-4x faster). Repeated fast 1.40-1.83, ref
+    5.21-6.88, opt 4.04-5.27.
+  - const scaled 1.0 (`1<<32`): not in old range -> 0.28 vs ref 0.63 and opt
+    0.28 (0.44x / 1.00x, parity with compiler identity). Repeated fast
+    0.28-0.33, ref 0.63-0.79, opt 0.28-0.34.
+  - const raw 3: before 14.99 vs ref 6.44 (2.33x slower) -> 5.19 vs ref 5.45
+    and opt 5.45 (0.95x / 0.95x, slightly faster). Repeated fast 5.19-6.60,
+    ref 5.45-6.90, opt 5.45-6.91.
+  - Outliers on shared VM 2-8x; ranges printed by probe; no div speedup
+    claim; compiler-optimized div remains faster than small/full div fast.
+- What did not work: old generic-u128 mul (1.69-2.07x slower), old u256 const
+  path (2.33-5.0x slower), dropped c1+c2 limb sabotage (not observable, 0
+  mismatches), small-numerator div still slower than opt baseline. The first
+  attempt of this commit met the mul target, so no second speed attempt was
+  needed; previous commit was the first failed speed attempt.
+- Docs updated: `docs/Q32_FAST_E10_3A.md` (before/after table, ranges, failed
+  attempts, widened accepted set). Battery on branch: `cargo test --release`
+  471 lib + 195 bin pass (2 ignored); `test_state_gate.sh` 90/90 + 9/9;
+  `test_fp_rules.sh` PASS; `render_gate.sh --strict` ALL GREEN 26/26;
+  `freeze_goldens.sh --check` 124 files zero drift; `test_export.sh
+  --checks-only` PASS=34 FAIL=0; `test_e10_1.sh` 10/0 + sabotage rc=1;
+  `test_e10_2.sh` 11/0 + sabotage rc=1; `test_e10_2b.sh` 8/0 + sabotage
+  rc=1; `test_e10_2c.sh` 7/0 + sabotage rc=1; `test_e10_3a.sh` 4/0 + all
+  three sabotage legs caught rc=1; `test_vdg_gate.sh` unchanged PASS=21
+  FAIL=1 (known stale Turbo Rush report pin only).
+
+## Slice E10.3b — range-narrowed storage for Q32.32 values (2026-12-30)
+
+- New standalone compiler planner `compiler/src/opt/q32_storage.rs`, exposed
+  as `opt::q32_storage` only; not called by `lib.rs`, codegen, AOT, VM or the
+  default pipeline. `q32_fast` remains out of IR lowering and default build.
+  No generated file, opcode, rule, wire format, golden hash or gate assertion
+  changed; default carts and goldens are untouched.
+- Planner computes inclusive raw i64 ranges for Q32.32 SSA registers and
+  Q32.32 global/field storage slots, then picks the narrowest standard
+  signed/unsigned integer width among 8/16/32/64 bits. Nonnegative ranges use
+  unsigned when same/narrower; negative ranges use signed. Store/load
+  roundtrip `pack` truncates then zero-extends or sign-extends; a value never
+  fits a narrower width unless both endpoints fit.
+- Soundness widened conservatively: add/sub in i128 -> full on overflow;
+  mul/div matching Q32.32 RNE saturating reference, exact on point ranges and
+  corner-based with one raw unit margin otherwise; divisor intersection with
+  zero -> full; unknown ops, casts to Q32.32, call-like Q32.32 results ->
+  full; any Call/Builtin/Native/DrawQ in a module widens every Q32.32 storage
+  slot to full (no interprocedural summary); unresolved storage feedback
+  fixes at 128 iterations then widens full with `converged=false`; params
+  start full; storage slots default raw zero unless `plan_module_with_initial`
+  supplies an explicit initial range.
+- New probe `compiler/examples/e10_3b_probe.rs` (built release by gate) and
+  gate `scripts/test_e10_3b.sh`. Clean gate PASS=5 FAIL=0: fixed 4 cases /
+  65 checks 0 mismatches; random seed 0xe103b5eed0001: 65,536 ranges +
+  65,536 interval-op cases + 256 modules x 64 slots = 16,384 planned slots =
+  147,456 checks 0 mismatches; exhaustive all 65,536 signed-16 values, all
+  65,536 unsigned-16 values, 32,896 signed-8 intervals, 32,896 unsigned-8
+  intervals = 196,864 checks 0 mismatches; total 344,385 checks, 0 mismatches;
+  default path grep finds no q32_storage/q32_fast reference.
+- Size/speed effect, honest: synthetic 64-slot plan 512 B -> 64 B (448 B
+  saved) is plan-level only. Planner wall-clock (512 slots / 1024 insts, 21
+  release runs, shared noisy VM): clean gate median 274,450 ns (min 265,282,
+  max 4,352,759); earlier clean probe medians 190,160-274,450 ns. Real shipped
+  effect is **no gain**: 0 bytes `.libyte` delta, 0 runtime change, zero
+  golden drift, because the pass is not wired into codegen/runtime. No
+  runtime speedup claim.
+- Sabotage: `bad-width` (narrow every planned width one standard step) caught
+  with 202,988 mismatches rc=1; `bad-pack` (zero-extend signed narrow stores)
+  caught with 88,411 mismatches rc=1. Gate `--sabotage` prints both, exits 1.
+- Decisions/failures: picked standard 8/16/32/64 widths over arbitrary bits;
+  conservative full widening on any call-like op and unresolved feedback.
+  One first probe expectation forgot the zero initial range join
+  (`[-129, 0]` not `[-129, -100]`); test expectation fixed, planner was
+  correct. No approach hit three failures.
+- Docs `docs/Q32_STORAGE_E10_3B.md`. Battery on `agent/E10.3b`: cargo test
+  --release 474 lib + 195 bin pass (2 ignored); state 90/90 + 9/9; fp PASS;
+  render ALL GREEN 26/26 (build/render_gate restored); freeze 124 zero drift;
+  export checks PASS=34 FAIL=0; test_e10_3b PASS=5 FAIL=0 + sabotage rc=1;
+  test_vdg_gate unchanged PASS=21 FAIL=1 (known stale Turbo Rush pin only).
+  Not merged; awaiting accept.
+
+## E10.3c — v21 default wire + lossless legacy lift
+
+Branch `agent/E10.3c`; one atomic commit; not merged.
+
+- Spec `[[wire_version]] latest version=21 legacy=1..20`, generated constants
+  `WIRE_VERSION_LATEST/LEGACY_MIN/LEGACY_MAX` in both Rust and Zig registries
+  through normal `cargo build`; generated SPEC_HASH moved to
+  `99bcb084393ba0e5`.
+- Compiler default is v21 for every new cart. Native v21 keeps the v20 layout,
+  sets flags bit 10, and appends an always-last storage-width trailer:
+  `[n u16][tf u16, width u8]*` (width bit7 signed, bits0..6 = 8/16/32/64).
+  Missing slots mean full-width 64-bit fallback.
+- `lib.rs` runs `opt::q32_storage::plan_module` on the verified SSA module
+  before codegen and passes slot widths to the emitter. Probe samples:
+  narrowable 2-slot sample widths `0x08,0x08` (unsigned 8); unproven math-fn
+  sample `0xc0,0xc0` (signed 64 fallback). `demo/micro.lila` builds native v21:
+  159 B, flags `0x0400`, 0 planned slots (2-byte trailer).
+- Lossless v1..v20 lift `libyte::upgrade_to_v21`: 8-byte wrapper
+  `LIBY u16 21 u16 0x8000` + exact original cart bytes. `loader.zig` unwraps
+  and runs the original parser; widens bit-8 tamper law to `ver>=16` floor so
+  v21 can carry locale + v21 trailer; allows ver 21; enforces bit10 floor.
+- Round-trip/run proof (`scripts/test_e10_3c.sh`): all 348 committed old carts
+  (versions 1,5,6,7,13,18,20) lift with +8 B; runner exit code, `  frame `
+  draw/report lines, and exact LIR2 movie bytes match for all 348 (0 mismatch;
+  345 rc0, 3 invalid fixtures identical failures).
+- Honest size/speed effect: no reduction. Native v21 adds 2+3*slots bytes
+  (+2 B micro, +8 B for 2-slot samples); old-cart lift +8 B. Runtime speed
+  effect 0 and runtime memory 0 because loader only validates widths; VM cell
+  packing stays legacy (no speedup claim). State/goldens zero drift.
+- Tests: default bump changed 47 version assertions in `main.rs` and one
+  header check in `lib.rs` to v21. Math-inline byte-identity test compares the
+  executable prefix before the 8-byte trailer (planner metadata differs by
+  inline provenance; executable bytes and state unchanged).
+- Gate clean PASS=6 FAIL=0. Sabotage: `bad-width` caught rc=1 mismatches=2;
+  `bad-lift` naive version bump without wrapper diverged runner rc 0->1.
+  Gate exits 1 when both caught.
+- Full battery: cargo test 474 lib + 195 bin pass (2 ignored); state 90/90 +
+  9/9; fp PASS; render ALL GREEN 26/26; freeze 124 zero drift; vdg PASS=21
+  FAIL=1 known stale Turbo Rush pin. Export --checks-only PASS=33 FAIL=1:
+  the sole failure is the existing pinned default Wasm assertion at
+  `scripts/test_export.sh:138` (new rebuilt `web/lila.wasm` 1,194,120 B
+  `f6031f79...` vs pin 1,179,195 B `dc634d66...`, required by the loader
+  change). Pin left untouched per rule; all functional export checks pass.
+- Old standalone `test_e10_3b.sh` default-path grep is superseded (planner now
+  wired); left untouched. No three-strike failures.
+
+## E10.3c revision — opt-in switch, measured Wasm budget, default artifact restored
+
+Supersedes the "v21 default" and export-failure notes above.
+
+- Measured the 14,925 B Wasm difference with controlled rebuilds. The earlier
+  commit had rebuilt and replaced tracked prebuilt binaries, which the slice
+  must not do. Restored `runtime/runner`, `runtime/wasm.wasm` and
+  `web/lila.wasm` to parent `30376af` bytes.
+- Clean rebuilds with the same Zig/toolchain:
+  - committed pinned `web/lila.wasm`: 1,179,195 B SHA `dc634d66...`
+  - pristine rebuild of parent source (`30376af`): 1,193,786 B SHA `7fc2ce4d...`
+    (+14,591 B; +22 funcs, +18 types, +14,280 B code, +152 B data, +119 B
+    exports — pre-existing source-vs-prebuilt gap, not E10.3c code)
+  - parent + legacy-lift wrapper only: 1,193,886 B (+100 B)
+  - parent + allow v21 + header gates: 1,193,853 B (+67 B; allow-21 alone +0)
+  - parent + wrapper + header gates: 1,193,953 B
+  - parent + all E10.3c loader changes: 1,194,120 B SHA `f6031f79...`
+    (+334 B total on top of pristine parent; all in Wasm code section:
+    wrapper +100, header gates +67, width-trailer parser +167)
+  - v21 compiler emission path is host Rust: 0 B in `lila.wasm`.
+  - Earlier 14,925 B = 14,591 B pre-existing rebuild gap + 334 B E10.3c.
+- v21 emission is now opt-in: `LILA_WIRE_V21=1` (true/yes/on). Off by default,
+  so ordinary builds take `emitted_version` legacy path (v1..v20), do not call
+  the Q32.32 planner, and do not write the v21 trailer/flag. Restored old
+  version-assertion unit tests (`main.rs` unchanged from parent; lib.rs drawq
+  check back to 18).
+- Legacy lift stays always on in `loader.zig` source. Gate builds a temporary
+  new-loader runner in `$TMP` (tracked prebuilts untouched) for switch-on
+  proofs.
+- Default mode verified: pinned `web/lila.wasm`/`runtime/wasm.wasm` 1,179,195 B
+  `dc634d66...`, `runtime/runner` 14,792,600 B `08aa9997...`, micro default
+  138 B v1 flags 0x0000, `test_export.sh --checks-only` PASS=34 FAIL=0 with pin
+  untouched.
+- Switch-on gate (`scripts/test_e10_3c.sh`): PASS=6 FAIL=0 covering both modes:
+  spec/generated wire 21 + probe widths; native v21 micro runs; 348/348 old
+  cart round-trip equal with +8 B wrapper; default pinned artifact + export;
+  goldens 124 zero drift. Sabotage: bad-width rc=1 mismatches=2; bad-lift
+  runner rc 0->1; gate exits 1 when both caught.
+- Full battery on branch after switch: cargo test 474 lib + 195 bin pass
+  (2 ignored); state 90/90 + 9/9; fp PASS; render ALL GREEN 26/26 (restored);
+  freeze 124 zero drift; export PASS=34 FAIL=0; vdg PASS=21 FAIL=1 known stale
+  Turbo Rush pin. No prebuilt binaries changed from parent. No three-strike.
+
+## E10.4 — pure-f32 math kernels (opt-in)
+
+- Branch `agent/E10.4`, claimed row in `COORDINATION.md`; commit groups: claim
+  row, trig (`sin/cos/tan/atan2`), basic (`sqrt/rsqrt/floor/ceil/round`),
+  exp/log/pow, then probe/gate/docs.
+- New `runtime/src/math_kernels.zig`: strictly f32 arithmetic + integer bits +
+  the existing `ffast.fma` leaf; no f64, std.math or libm. No default engine,
+  Wasm, compiler, VM, bridge or shader file imports it. Prebuilt wasm/runner
+  bytes stay unchanged.
+- Accuracy against the shipped F2 reference (sqrt/rsqrt against f64 rounded;
+  floor/ceil/round against ffast): fixed edge set + 200,000 seeded random
+  (0xE1042026C0FFEE) + full exponent-bin sweep over declared domains:
+  - sin worst 2 ULP, cos 2, tan 3, atan2 3, sqrt 0, rsqrt 2,
+    exp 1, log 2, floor/ceil/round 0, pow 190.
+  - 0 contract errors on fixed edges; sweep counts 522k-774k per unary kernel,
+    522,244 atan2 pairs, 170,560 pow pairs.
+  - Six-limb f32 pi/2 reduction gives accurate trig near zeros for
+    |x|<=10000; 3-step Newton rsqrt with 2^24 subnormal scaling.
+- Speed (21 alternating runs, 32,768 calls/run, ns/call median [range]):
+  - sin 16.76 [15.35,49.11] vs 112.25 [104.59,238.57] = 0.149x
+  - cos 16.11 [15.57,20.44] vs 108.89 [103.14,176.51] = 0.148x
+  - tan 15.99 [15.26,82.25] vs 176.47 [168.85,265.92] = 0.091x
+  - atan2 9.25 [8.58,12.45] vs 307.23 [282.64,524.13] = 0.030x
+  - exp 12.72 [12.14,14.88] vs 92.22 [88.54,101.09] = 0.138x
+  - log 7.99 [7.70,9.70] vs 94.48 [90.78,104.64] = 0.085x
+  - pow 55.84 [54.56,63.79] vs 127.82 [123.19,145.14] = 0.437x
+  - sqrt 1.383 [1.365,2.011] vs 0.929 [0.908,2.287] = 1.489x SLOWER
+  - rsqrt 6.358 [6.203,30.211] vs 2.640 [2.598,3.586] = 2.409x SLOWER
+  - floor 1.300 vs 1.084 = 1.199x SLOWER; ceil 1.303 vs 1.082 = 1.204x SLOWER;
+    round 1.444 vs 1.101 = 1.312x SLOWER
+  - Slower hardware kernels stay out of any default path. Faster
+    transcendental kernels also stay opt-in because their last-ULP differences
+    would change golden bits; zero drift wins, default benefit today is 0.
+- Gate `scripts/test_e10_4.sh`: PASS=6 FAIL=0 (probe build; 12 ULP bounds;
+  12 speed lines; zero drift goldens 124 + no shader/prebuilt/default math
+  diff; strict-f32 + no default import + fp rules; export PASS=34). Sabotage
+  changes PI2_0 in a temp copy -> probe rc=1 with 3 ULP_FAIL lines; gate rc=1.
+- Full battery: cargo test 474 lib + 195 bin pass (2 ignored); state 90/90 +
+  9/9; fp PASS; render ALL GREEN 26/26 (restored); freeze 124 zero drift;
+  export PASS=34 FAIL=0; vdg PASS=21 FAIL=1 known stale Turbo Rush pin
+  untouched. No three-strike event.
+
+## Slice E10.4b — live-page ?fastmath=1 runtime switch (2026-12-30)
+
+- Branch `agent/E10.4b`, claimed row in `COORDINATION.md`; one atomic commit
+  includes the row, runtime/build/host changes, opt-in wasm artifacts, probes,
+  gate, docs and this worklog entry. E10.4 library was fast-forwarded into
+  `main` at `2a7fd11` and pushed; remote `main` confirmed the same hash.
+- Runtime switch: `FASTMATH` compile-time knob (default 0). Default builds link
+  no `math_kernels` code and expose no `lila_fastmath_*` exports. Opt-in builds
+  default the switch off; `lila_fastmath_set(1)` before `lila_init()` routes
+  only sin/cos/tan/atan2/exp/log to E10.4 kernels; every other math op stays
+  current. Trace stats record 6 rows x 10 u32 per-call old/new comparisons.
+- Host pages: `?fastmath=1` maps `lila_domjs_ssa.wasm` ->
+  `lila_domjs_ssa_fastmath.wasm` and `lila_domjs_glreal.wasm` ->
+  `lila_domjs_glreal_fastmath.wasm`; `?diag=1` shows `math path: current path`
+  or `math path: E10.4 fast kernels (sin/cos/tan/atan2/exp/log) (?fastmath=1)`
+  plus the loaded wasm. Both pages expose `__JS_HOST__.__JS_COMPARE__` stats
+  and trace hooks. `js_cart_ssa.html` also carries the A12.5 `?diag=1`/DPR/
+  context-loss hunks that were not on `main`.
+- Legacy fast AOT: building with default `turbo_rush/turbo_rush_html.lila`
+  produced a 540,906 B cart that did not match the page's
+  `web/turbo_rush_html.libyte` (543,042 B, AOT hash `0xe774075cc3b47f86`), so
+  the page ran the interpreter (`aot:false`). Added `--cart-lila` to
+  `scripts/wasm_aot_build.py` and built the fast AOT with
+  `--cart-lila web/turbo_rush_html.lila`; live legacy fast now has `aot:true`.
+- Wasm size off/on/delta: legacy glreal 6,511,042 / 6,556,149 / +45,107 B
+  (sha256 `38173c88...` on); SSA 7,878,613 / 7,957,827 / +79,214 B
+  (sha256 `3658a89b...` on). Old glreal `c37a9e3f...`, old SSA `e280539b...`,
+  pinned `lila.wasm` `dc634d66...` 1,179,195 B unchanged.
+- Off zero drift: goldens 124 zero drift; export PASS=34 FAIL=0; no shader,
+  runner, old Wasm, ffast/fmath64/fmathex/VM/AOT-bridge changes. Default state
+  hashes: SSA 360 `070D4B414C436A59`, 900 `2DF575A1895B7B1D`; legacy 360
+  `343C8CF38C1774B7`, 900 `B9BA31F19856C33D`. Final 900 pixel hashes: SSA
+  `0x56411A2D08A17887`, legacy `0xC42D2108A73510A8`.
+- On actual-cart 900-tick stats (calls / diff calls / max abs / max same-sign
+  ULP / sign flips; same order SSA then legacy):
+  - sin 7270 / 1591 / 1.1920929e-7 / 6710354 / 0; 10561 / 3560 /
+    1.1920929e-7 / 6710354 / 0.
+  - cos 5470 / 233 / 1.1920929e-7 / 239 / 4; 968 / 16 / 5.5636107e-8 /
+    46 / 4.
+  - tan 900 / 0 / 0 / 0 / 0; 900 / 1 / 1.1920929e-7 / 2 / 0.
+  - atan2 0 calls both; exp 1800 / 0 / 0 on SSA and 0 calls legacy; log 0
+    calls both. `atan2` (one ramp-landing call site) and `log` (no cart call
+    site) were not exercised by the scripted input; routing still exists.
+- Visual lockstep (`scripts/e10_4b_framediff.mjs`, 900 ticks every frame):
+  legacy 0/900 frames changed, final pixel-identical. SSA 202/900 frames
+  changed, 1,970 pixel-locations summed; first tick 340 (2 px, max delta 42);
+  last tick 852; worst frame tick 521 = 735/196,608 px (0.37384 %), max
+  channel delta 30/255, mean abs 0.001052/255, bbox `[137,67,412,327]`; worst
+  channel delta tick 549 = 3 px, 58/255, bbox `[164,97,251,184]`; final tick
+  899 pixel-identical on both routes. State hashes differ when on (SSA 900
+  `DB42BDC9BBDBC1D4`, legacy 900 `CF613E01109F9D60`) even where pixels match.
+- Gate `scripts/test_e10_4b.sh`: PASS=6 FAIL=0 (artifacts+exports+size;
+  zero drift; fp rules; export PASS=34; SSA both-modes; legacy both-modes).
+  `--sabotage` plants `SABOTAGE_E10_4B_DIAG_LANDED` in the SSA diag readout,
+  lands and appears in output (`live-diag old=true fast=false`, probe rc=3),
+  restores page, gate exits 1.
+- Full battery: cargo test 474 lib + 195 bin pass (2 ignored, required TMPDIR
+  inside workspace because shared /tmp names were owned by another chat);
+  state 90/90 + 9/9; fp PASS; render ALL GREEN 26/26 (restored); freeze 124
+  zero drift; export PASS=34 FAIL=0; vdg PASS=21 FAIL=1 known stale Turbo
+  Rush pin; e10_4b gate PASS=6 FAIL=0; sabotage rc=1. No three-strike event.
+- Deployed both pages from branch `agent/E10.4b` to Vercel `lila-web`
+  (production alias `https://lila-web-one.vercel.app`). See
+  `docs/MATH_KERNELS_E10_4B.md` for URLs, exact numbers and limits.
+- Honest limit: live checks ran in headless Chromium/SwiftShader (software
+  WebGL), not on Sanad's iPhone; no end-to-end FPS claim. The older
+  `test_e10_4.sh` no-`math_kernels`-import grep was left untouched per the
+  gate-freeze rule and now flags this deliberate opt-in conditional import.

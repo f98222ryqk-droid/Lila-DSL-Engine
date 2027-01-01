@@ -117,6 +117,32 @@ export fn lila_js_gltrace_len() i32 {
     return @bitCast(@as(u32, @truncate(gl.traceLen())));
 }
 
+// ---- E10.4b: runtime fastmath switch (FASTMATH build only) ----
+// The default committed wasm has no such exports and keeps the current path.
+comptime {
+    if (js.FASTMATH_ON) {
+        @export(&fastmathSetExport, .{ .name = "lila_fastmath_set" });
+        @export(&fastmathGetExport, .{ .name = "lila_fastmath_get" });
+        @export(&fastmathSetMaskExport, .{ .name = "lila_fastmath_set_mask" });
+        @export(&fastmathGetMaskExport, .{ .name = "lila_fastmath_get_mask" });
+        @export(&fastmathTraceSetExport, .{ .name = "lila_fastmath_trace_set" });
+        @export(&fastmathStatsResetExport, .{ .name = "lila_fastmath_stats_reset" });
+        @export(&fastmathStatsPtrExport, .{ .name = "lila_fastmath_stats_ptr" });
+        @export(&fastmathStatsNExport, .{ .name = "lila_fastmath_stats_n" });
+    }
+}
+fn fastmathSetExport(on: i32) callconv(.c) i32 {
+    js.fastmathSet(on != 0);
+    return if (js.fastmathGet()) 1 else 0;
+}
+fn fastmathGetExport() callconv(.c) i32 { return if (js.fastmathGet()) 1 else 0; }
+fn fastmathSetMaskExport(mask: i32) callconv(.c) i32 { return @intCast(js.fastmathSetMask(@bitCast(mask))); }
+fn fastmathGetMaskExport() callconv(.c) i32 { return @intCast(js.fastmathGetMask()); }
+fn fastmathTraceSetExport(on: i32) callconv(.c) void { js.fastmathTraceSet(on != 0); }
+fn fastmathStatsResetExport() callconv(.c) void { js.fastmathStatsReset(); }
+fn fastmathStatsPtrExport() callconv(.c) i32 { return @intCast(@intFromPtr(js.fastmathStatsPtr())); }
+fn fastmathStatsNExport() callconv(.c) i32 { return @intCast(js.fastmathStatsN()); }
+
 // ---- Slice D: real-context mode (DOMJS_GLREAL build only) ----
 // The export exists only in the on-demand real-context build
 // (web/lila_domjs_glreal.wasm); the default and trace builds are unchanged.

@@ -1,0 +1,7 @@
+game { title: "E10_EGRAPH_A" width: 96 height: 64 wrap: false }
+global { x: u16 = 3; y: u16 = 5; z: u16 = 7; d: u16 = 0; s: u16 = 0; m: u16 = 0 }
+fn update() {
+  d = x * (y + z);
+  s = (x << 3) ^ (y << 1);
+  m = (x | y) & 255;
+}

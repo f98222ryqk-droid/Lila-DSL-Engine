@@ -120,6 +120,10 @@ pub const DOMJS_TRACE: bool = false;
 /// WebGL context instead of the software raster. Off by default: the shipped
 /// wasm carries no bridge import. Built on demand as lila_domjs_glreal.wasm.
 pub const DOMJS_GLREAL: bool = false;
+/// E10.4b: opt-in E10.4 pure-f32 math kernels behind the runtime
+/// lila_fastmath_set switch in dom_js.zig. Off by default: no kernel
+/// code is linked and the host cannot enable it.
+pub const FASTMATH: bool = false;
 /// F1: native hardware float path (ffast.zig). 1 = locked hardware
 /// f32/f64 instructions (default); 0 = the pure-integer softfloat.zig
 /// oracle runs as the live execution body (differential/size comparison).

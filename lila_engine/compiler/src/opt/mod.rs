@@ -33,6 +33,9 @@
 
 pub mod sdf;
 pub mod ranges;
+/// Slice E10.3b: range-narrowed storage planning for Q32.32 values
+/// (standalone analysis; not wired into the default pipeline).
+pub mod q32_storage;
 pub mod soa;
 pub mod physics;
 pub mod fsm;

@@ -12,20 +12,47 @@
 # `runtime/src/engine_config.zig` are left byte-identical (the config is
 # restored on exit).
 #
-# Usage: scripts/build_web_js_wasm.sh [--trace|--glreal] [out.wasm]
-#   --trace   build with the DOMJS_TRACE knob on (web/lila_domjs_trace.wasm);
-#             the default build stays without trace code.
-#   --glreal  build with the DOMJS_GLREAL knob on (web/lila_domjs_glreal.wasm);
-#             adds the env.lila_gl_bridge import for a real WebGL context.
+# Usage: scripts/build_web_js_wasm.sh [--trace] [--glreal] [--fastmath] [--ssa] [out.wasm]
+#   --trace     build with the DOMJS_TRACE knob on (web/lila_domjs_trace.wasm);
+#               the default build stays without trace code.
+#   --glreal    build with the DOMJS_GLREAL knob on (web/lila_domjs_glreal.wasm);
+#               adds the env.lila_gl_bridge import for a real WebGL context.
+#   --fastmath  E10.4b: compile the runtime fastmath switch and link the E10.4
+#               pure-f32 kernels. Default off; the default build has no
+#               lila_fastmath_set export and no kernel code.
+#   --ssa       build the live SSA page engine: DOMJS_GLREAL profile with
+#               ReleaseFast and no linked AOT cart (web/lila_domjs_ssa.wasm).
+#               Combine with --fastmath for web/lila_domjs_ssa_fastmath.wasm.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 ZIG="${ZIG:-$(command -v zig || echo "$HOME/.local/zig/zig")}"
 TRACE=0
 GLREAL=0
-if [ "${1:-}" = "--trace" ]; then TRACE=1; shift; fi
-if [ "${1:-}" = "--glreal" ]; then GLREAL=1; shift; fi
-OUT="${1:-$ROOT/web/lila_domjs.wasm}"
+FASTMATH=0
+SSA=0
+CART_LILA=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --trace) TRACE=1; shift ;;
+        --glreal) GLREAL=1; shift ;;
+        --fastmath) FASTMATH=1; shift ;;
+        --ssa) GLREAL=1; SSA=1; shift ;;
+        --cart-lila) CART_LILA="${2:-}"; shift 2 ;;
+        *) break ;;
+    esac
+done
+if [ "${1:-}" != "" ]; then
+    OUT="$1"
+else
+    if [ "$SSA" = "1" ]; then
+        if [ "$FASTMATH" = "1" ]; then OUT="$ROOT/web/lila_domjs_ssa_fastmath.wasm"; else OUT="$ROOT/web/lila_domjs_ssa.wasm"; fi
+    elif [ "$GLREAL" = "1" ] && [ "$FASTMATH" = "1" ]; then
+        OUT="$ROOT/web/lila_domjs_glreal_fastmath.wasm"
+    else
+        OUT="$ROOT/web/lila_domjs.wasm"
+    fi
+fi
 case "$OUT" in /*) ;; *) OUT="$PWD/$OUT" ;; esac
 CFG="$ROOT/runtime/src/engine_config.zig"
 
@@ -47,6 +74,7 @@ trap restore EXIT
     apply_override max_pool=65535
     if [ "$TRACE" = "1" ]; then apply_override domjs_trace=1; fi
     if [ "$GLREAL" = "1" ]; then apply_override domjs_glreal=1; fi
+    if [ "$FASTMATH" = "1" ]; then apply_override fastmath=1; fi
     engine_write_config web_js "$CFG"
 )
 
@@ -56,15 +84,20 @@ trap restore EXIT
 # ReleaseSmall so their bytes/pins do not change.
 OPT_FLAG="-O ReleaseSmall"
 if [ "$GLREAL" = "1" ]; then OPT_FLAG="-O ReleaseFast"; fi
-if [ "$GLREAL" = "1" ]; then
+if [ "$GLREAL" = "1" ] && [ "$SSA" = "0" ]; then
     # Slice E7: the glreal wasm links the AOT-compiled Turbo Rush cart into the
     # engine module (same memory/table/state bridge). The AOT build manages the
-    # engine_config profile itself, so restore ours first and rebuild it after.
+    # engine_config profile itself, so restore ours first.
     restore
     trap - EXIT
+    AOT_ARGS=(--out "$OUT")
+    if [ "$FASTMATH" = "1" ]; then AOT_ARGS+=(--fastmath); fi
+    if [ "$CART_LILA" != "" ]; then AOT_ARGS+=(--cart-lila "$CART_LILA"); fi
     LILAC="${LILAC:-$ROOT/compiler/target/release/lilac}" ZIG="$ZIG" \
-        python3 "$ROOT/scripts/wasm_aot_build.py" --out "$OUT" >&2
-    if [ "$TRACE" = "1" ]; then
+        python3 "$ROOT/scripts/wasm_aot_build.py" "${AOT_ARGS[@]}" >&2
+    if [ "$FASTMATH" = "1" ]; then
+        echo "built $OUT ($(stat -c%s "$OUT") B, profile web_js+glreal+fastmath AOT)"
+    elif [ "$TRACE" = "1" ]; then
         echo "built $OUT ($(stat -c%s "$OUT") B, profile web_js+trace+glreal AOT)"
     else
         echo "built $OUT ($(stat -c%s "$OUT") B, profile web_js+glreal AOT: mem_mb=8 max_fns=512 max_instr=400000 max_pool=65535 domjs_glreal=1 + AOT cart)"
@@ -78,7 +111,13 @@ fi
 # The config is restored before we report success.
 restore
 trap - EXIT
-if [ "$TRACE" = "1" ]; then
+if [ "$SSA" = "1" ] && [ "$FASTMATH" = "1" ]; then
+    echo "built $OUT ($(stat -c%s "$OUT") B, profile web_js+glreal+fastmath SSA: mem_mb=8 max_fns=512 max_instr=400000 max_pool=65535 domjs_glreal=1 fastmath=1)"
+elif [ "$SSA" = "1" ]; then
+    echo "built $OUT ($(stat -c%s "$OUT") B, profile web_js+glreal SSA: mem_mb=8 max_fns=512 max_instr=400000 max_pool=65535 domjs_glreal=1)"
+elif [ "$FASTMATH" = "1" ]; then
+    echo "built $OUT ($(stat -c%s "$OUT") B, profile web_js+fastmath: mem_mb=8 max_fns=512 max_instr=400000 max_pool=65535 fastmath=1)"
+elif [ "$TRACE" = "1" ]; then
     echo "built $OUT ($(stat -c%s "$OUT") B, profile web_js+trace: mem_mb=8 max_fns=512 max_instr=400000 max_pool=65535 domjs_trace=1)"
 elif [ "$GLREAL" = "1" ]; then
     echo "built $OUT ($(stat -c%s "$OUT") B, profile web_js+glreal: mem_mb=8 max_fns=512 max_instr=400000 max_pool=65535 domjs_glreal=1)"

@@ -119,6 +119,14 @@ pub struct BuildReport {
     /// Pure metadata: carts, replays and goldens are byte-identical with or
     /// without it (it rides the BuildReport, never the cartridge).
     pub debug: DebugInfo,
+    /// Slice E10.2: static VDG auto-repairs (verbatim SSA reverts), build order.
+    pub auto_repairs: Vec<opt::vdg::AutoRepair>,
+    /// Slice E10.2: total auto-repairs in this build.
+    pub auto_repairs_total: usize,
+    /// Slice E10.2b: Tier-1 whole-module VDG counts from the build repair loop.
+    pub auto_vdg_tier1_total: usize,
+    pub auto_vdg_tier1_proved: usize,
+    pub auto_vdg_refuted: usize,
 }
 
 // ============================================================================
@@ -658,6 +666,10 @@ pub fn compile_source(source: &include::Source, zig_opt_path: Option<&str>, base
     let mut ssa_ctx_report: Option<opt::ssa_ctx::Report> = None;
     let mut ast_ctx_report: Option<opt::ssa_ctx::AstReport> = None;
     let mut equiv_report: Option<opt::equiv::OracleReport> = None;
+    let mut auto_repairs: Vec<opt::vdg::AutoRepair> = Vec::new();
+    let mut auto_vdg_tier1_total = 0usize;
+    let mut auto_vdg_tier1_proved = 0usize;
+    let mut auto_vdg_refuted = 0usize;
     let mut pre_opt_module: Option<lila_ssa::Module> = None;
     if let Some(module) = source.prebuilt_ssa.clone() {
         // Slice 15a: Lua front end supplies a verified module directly; the
@@ -729,6 +741,34 @@ pub fn compile_source(source: &include::Source, zig_opt_path: Option<&str>, base
     // ---- OPT PASSES (shared with the aot/aot-llvm verbs — see run_opt_passes) ----
     let (mut report, fsm_tables, par_plan) = run_opt_passes(&mut ctx, zig_opt_path)?;
 
+    // Slice E10.2: static VDG Tier-1 auto-repair loop. The left module is the
+    // verbatim E2 pre-optimisation lowering; each pass reverts only the
+    // function owned by the current REFUTED root and re-verifies from scratch.
+    // A hard cap of 3 passes fails the build loudly with surviving witnesses.
+    // Slice E10.2c: the static VDG loop runs on EVERY build by default. Keep
+    // `LILA_E10_2_BUILD_REPAIR=0` (also `false`/`no`/`off`, case-insensitive)
+    // as the opt-out for a build that must bypass the loop. The pair verifier
+    // (`lilac vdg --repair`) is always available separately.
+    let build_vdg_repair = !std::env::var("LILA_E10_2_BUILD_REPAIR")
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off"))
+        .unwrap_or(false);
+    if build_vdg_repair {
+        if let (Some(pre), Some(post)) = (pre_opt_module.as_ref(), ssa_module.as_mut()) {
+            match opt::vdg::auto_repair_modules(pre, post, opt::vdg::MAX_AUTO_REPAIR_PASSES) {
+                Ok(out) => {
+                    auto_vdg_tier1_total = out.report.int_pairs_total;
+                    auto_vdg_tier1_proved = out.report.int_pairs_proved;
+                    auto_vdg_refuted = out.report.int_pairs_refuted;
+                    auto_repairs = out.repairs;
+                }
+                Err(e) => { return Err(e); }
+            }
+            lila_ssa::verify(post).map_err(|ds| {
+                ds.iter().map(|d| d.render()).collect::<Vec<_>>().join("\n")
+            })?;
+        }
+    }
+
     // Slice E3: run the equivalence oracle after the range-width pass so the
     // synthesized widths and SSA integer rewrite records are available. Auto-
     // repair restores pre-optimisation functions before codegen.
@@ -757,6 +797,22 @@ pub fn compile_source(source: &include::Source, zig_opt_path: Option<&str>, base
     report.ssa_ctx = ssa_ctx_report;
     report.ast_ctx = ast_ctx_report;
     report.equiv = equiv_report;
+
+    // Slice E10.3c: plan Q32.32 storage widths once, before the SSA module is
+    // moved into codegen, ONLY when v21 emission is enabled. Unproven ranges
+    // stay at full 64-bit width; legacy carts with no verified SSA module
+    // carry no entries. An ordinary build with the switch off does no planner
+    // work and emits the exact legacy wire.
+    let storage_widths: Vec<(u16, u8)> = if libyte::wire_v21_enabled() {
+        ssa_module.as_ref().map(|m| {
+            let plan = opt::q32_storage::plan_module(m);
+            plan.slots.iter()
+                .map(|s| (s.tf as u16, libyte::encode_storage_width(s.width)))
+                .collect()
+        }).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
 
     // Slice 3: general TS lowering emits the hidden `__ssa_fp` /
     // `__ssa_regs` pair and is compiled straight from the VERIFIED,
@@ -788,7 +844,7 @@ pub fn compile_source(source: &include::Source, zig_opt_path: Option<&str>, base
     // v23.10: pack FIRST — the AOT artifacts stamp the packed cart's FNV-1a
     // hash so a runner can refuse to execute a linked-in AOT table against
     // any other image (whole-game builds are pinned to their exact bytes).
-    let res = libyte::emit(&ctx, &code, &fsm_tables, &par_plan);
+    let res = libyte::emit(&ctx, &code, &fsm_tables, &par_plan, &storage_widths);
     let cart_hash = fnv1a64(&res.bytes);
 
     // ---- v23.5 AOT EMIT (same Code that was packed above — zero drift) ----
@@ -849,6 +905,11 @@ pub fn compile_source(source: &include::Source, zig_opt_path: Option<&str>, base
         ret128,
         interop,
         aot: aot_out,
+        auto_repairs_total: auto_repairs.len(),
+        auto_repairs,
+        auto_vdg_tier1_total,
+        auto_vdg_tier1_proved,
+        auto_vdg_refuted,
         // v23.13: from the FINAL ctx — after every pass that can rewrite
         // field offsets (opt::soa). Same moment the .libyte schema is
         // written, so the two can never disagree.
@@ -857,6 +918,14 @@ pub fn compile_source(source: &include::Source, zig_opt_path: Option<&str>, base
 }
 
 pub fn print_build_report(report: &BuildReport) {
+    for r in &report.auto_repairs {
+        println!("[auto-healed] reverted '{}' to verbatim SSA after {} witness at {}", r.name, r.tier, r.root);
+    }
+    println!("  auto_repairs_total={}", report.auto_repairs_total);
+    println!(
+        "  auto_vdg_tier1_proved={} auto_vdg_tier1_total={} auto_vdg_refuted={}",
+        report.auto_vdg_tier1_proved, report.auto_vdg_tier1_total, report.auto_vdg_refuted
+    );
     let ratio = if report.code_uncompressed > 0 {
         100.0 - (report.code_huffman as f64 / report.code_uncompressed as f64 * 100.0)
     } else { 0.0 };
@@ -957,11 +1026,30 @@ pub mod web {
                     .map(|t| t.tier0_count).unwrap_or(0);
                 let tier1 = report.opt.tier_purity.as_ref()
                     .map(|t| t.tier1_count).unwrap_or(0);
+                let esc = |s: &str| -> String {
+                    let mut o = String::new();
+                    for c in s.chars() {
+                        match c {
+                            '"' => o.push_str("\\\""),
+                            '\\' => o.push_str("\\\\"),
+                            '\n' => o.push_str("\\n"),
+                            '\r' => o.push_str("\\r"),
+                            '\t' => o.push_str("\\t"),
+                            c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
+                            c => o.push(c),
+                        }
+                    }
+                    o
+                };
+                let repairs_json: Vec<String> = report.auto_repairs.iter().map(|r| {
+                    format!("{{\"name\":\"{}\",\"root\":\"{}\",\"tier\":\"{}\",\"reason\":\"{}\",\"pass\":{}}}",
+                        esc(&r.name), esc(&r.root), esc(&r.tier), esc(&r.reason), r.pass)
+                }).collect();
                 let json = format!(
-                    "{{\"libyte_bytes\":{},\"code_raw\":{},\"code_huffman\":{},\"fns\":{},\"tier0\":{},\"tier1\":{},\"version\":{},\"debug\":{}}}",
+                    "{{\"libyte_bytes\":{},\"code_raw\":{},\"code_huffman\":{},\"fns\":{},\"tier0\":{},\"tier1\":{},\"version\":{},\"debug\":{},\"auto_repairs\":[{}],\"auto_repairs_total\":{}}}",
                     report.libyte_bytes, report.code_uncompressed, report.code_huffman,
                     report.fn_table.len(), tier0, tier1, report.version,
-                    debug_info_json(&report.debug),
+                    debug_info_json(&report.debug), repairs_json.join(","), report.auto_repairs_total,
                 );
                 REPORT.with(|r| *r.borrow_mut() = json);
                 0

@@ -4101,3 +4101,17 @@ name  = "conv_q32_to_fixed"
 sub   = 80
 arity = 1
 doc   = "Q32.32 raw -> legacy Q24.8 (RNE, saturating to i32)"
+
+# ---------------------------------------------------------------------------
+# [[wire_version]] — the current .libyte wire contract (added E10.3c).
+# The generator stamps WIRE_VERSION_LATEST / LEGACY_MIN / LEGACY_MAX into
+# both registries; compiler/libyte.rs emits v21 by default and the runtime
+# loader accepts v1..v20 through the lossless legacy lift.
+# ---------------------------------------------------------------------------
+
+[[wire_version]]
+name = "latest"
+version = 21
+legacy_min = 1
+legacy_max = 20
+doc = "E10.3c: v21 default wire; v1..v20 load and lift losslessly"

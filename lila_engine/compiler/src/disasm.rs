@@ -73,6 +73,10 @@ impl<'a> BitBr<'a> {
 }
 
 pub fn disasm(bytes: &[u8]) -> Result<String, String> {
+    if crate::libyte::is_v21_legacy_wrapper(bytes) {
+        let inner = disasm(&bytes[8..])?;
+        return Ok(format!("LILYTE v21 legacy wrapper (lossless lift of an embedded cart)\n{}", inner));
+    }
     let mut out = String::new();
     let mut r = Br { b: bytes, pos: 0 };
 

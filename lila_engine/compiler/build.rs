@@ -260,11 +260,18 @@ fn schema_for(section: &str) -> &'static [(&'static str, &'static str, bool)] {
             ("group", "string", false),
             ("doc", "string", false),
         ],
+        "wire_version" => &[
+            ("name", "string", true),
+            ("version", "integer", true),
+            ("legacy_min", "integer", true),
+            ("legacy_max", "integer", true),
+            ("doc", "string", false),
+        ],
         _ => &[],
     }
 }
 
-const SECTIONS: &[&str] = &["opcode", "math_ext", "dd_math", "q32_math", "conv_math", "primitive", "drawq_row", "drawq_kind", "sat_table", "epilogue", "fast_math", "meshlet_row", "octahedral", "ir_type", "style_node", "host_intrinsic"];
+const SECTIONS: &[&str] = &["opcode", "math_ext", "dd_math", "q32_math", "conv_math", "primitive", "drawq_row", "drawq_kind", "sat_table", "epilogue", "fast_math", "meshlet_row", "octahedral", "ir_type", "style_node", "host_intrinsic", "wire_version"];
 
 // ---------------------------------------------------------------------------
 // the strict, line-aware TOML-subset parser
@@ -769,6 +776,18 @@ fn validate(entries: &[Entry]) -> Result<(), String> {
             ));
         }
     }
+    // E10.3c: exactly one latest wire version entry, bounds sane
+    let wvs: Vec<&Entry> = entries.iter().filter(|e| e.section == "wire_version").collect();
+    if wvs.len() != 1 {
+        return Err(format!("spec/render_spec.toml: [[wire_version]] must appear exactly once (found {})", wvs.len()));
+    }
+    let wv = wvs[0];
+    let wver = wv.int_field("version").unwrap();
+    let wmin = wv.int_field("legacy_min").unwrap();
+    let wmax = wv.int_field("legacy_max").unwrap();
+    if wver < 1 || wver > 65535 || wmin < 1 || wmax < wmin || wmax >= wver {
+        return Err(format!("spec/render_spec.toml:{}: wire_version bounds invalid (version={}, legacy={}..={})", wv.line, wver, wmin, wmax));
+    }
     // unique drawq_kind ids (the row's kind byte) — the ABI demands it
     let mut seen_dk: Vec<(i64, &str, u32)> = Vec::new();
     for e in entries.iter().filter(|e| e.section == "drawq_kind") {
@@ -1255,6 +1274,12 @@ fn emit_rust_registry(entries: &[Entry], hash: u64) -> String {
     let _ = writeln!(o, "pub const HOST_ABI_COUNT: usize = {};", host.len());
     let _ = writeln!(o, "pub const HOST_ABI_HASH: u64 = {:#x};", host_hash);
     let _ = writeln!(o, "pub const HOST_ABI_HASH_HEX: &str = \"{:016x}\";", host_hash);
+    if let Some(w) = entries.iter().find(|e| e.section == "wire_version") {
+        let _ = writeln!(o, "// [spec/render_spec.toml:{}] wire_version latest", w.line);
+        let _ = writeln!(o, "pub const WIRE_VERSION_LATEST: u16 = {};", w.int_field("version").unwrap());
+        let _ = writeln!(o, "pub const WIRE_VERSION_LEGACY_MIN: u16 = {};", w.int_field("legacy_min").unwrap());
+        let _ = writeln!(o, "pub const WIRE_VERSION_LEGACY_MAX: u16 = {};", w.int_field("legacy_max").unwrap());
+    }
     o.push('\n');
 
     // ---- the host ABI name table (the Rust mirror of gen_host_abi.zig's
@@ -1643,6 +1668,12 @@ fn emit_zig_registry(entries: &[Entry], hash: u64) -> String {
     let _ = writeln!(o, "/// off disk and compares; render_gate.sh step 0 greps both).");
     let _ = writeln!(o, "pub const SPEC_HASH: u64 = {:#x};", hash);
     let _ = writeln!(o, "pub const SPEC_HASH_HEX: []const u8 = \"{:016x}\";\n", hash);
+    if let Some(w) = entries.iter().find(|e| e.section == "wire_version") {
+        let _ = writeln!(o, "// [spec/render_spec.toml:{}] wire_version latest", w.line);
+        let _ = writeln!(o, "pub const WIRE_VERSION_LATEST: u16 = {};", w.int_field("version").unwrap());
+        let _ = writeln!(o, "pub const WIRE_VERSION_LEGACY_MIN: u16 = {};", w.int_field("legacy_min").unwrap());
+        let _ = writeln!(o, "pub const WIRE_VERSION_LEGACY_MAX: u16 = {};", w.int_field("legacy_max").unwrap());
+    }
     // F2: the 0xFE11 MATH_EXT sub-opcode vocabulary (spec-owned, cross-pinned
     // against core.zig's hand constants by scripts/test_fmathex.sh).
     {

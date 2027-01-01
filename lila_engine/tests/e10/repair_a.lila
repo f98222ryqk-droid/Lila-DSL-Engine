@@ -1,0 +1,5 @@
+game { title: "E10_REPAIR_A" width: 96 height: 64 wrap: false }
+global { x: u16 = 3; d: u16 = 0 }
+fn update() {
+  d = x * (x + 1);
+}

@@ -4,6 +4,8 @@
 const std = @import("std");
 const c = @import("core.zig");
 const ff = @import("ffast.zig");
+const engine_config = @import("engine_config.zig");
+const math_kernels = if (engine_config.FASTMATH) @import("math_kernels.zig") else struct {};
 const gl = @import("dom_gl.zig");
 const font = @import("font5x7.zig");
 const layout = @import("layout.zig");
@@ -1456,6 +1458,127 @@ fn fsin(x: f32) f32 { return @bitCast(ff.sin32(@bitCast(x))); }
 fn fcos(x: f32) f32 { return @bitCast(ff.cos32(@bitCast(x))); }
 fn fexp(x: f32) f32 { return @bitCast(ff.exp32(@bitCast(x))); }
 fn fpow(x: f32, y: f32) f32 { return @bitCast(ff.pow32(@bitCast(x), @bitCast(y))); }
+
+// E10.4b: opt-in runtime switch. In a build with FASTMATH=false the helpers
+// compile straight to the current path and no math_kernels code is linked.
+// In an opt-in build the switch defaults off; the host calls
+// lila_fastmath_set_mask before lila_init. Mask bits follow the stats rows:
+// 1 sin, 2 cos, 4 tan, 8 atan2, 16 exp, 32 log. lila_fastmath_set(1) keeps
+// its original meaning: all six kernels on. Other Math operations stay current.
+pub const FASTMATH_ON: bool = engine_config.FASTMATH;
+pub const FM_ALL: u8 = 0x3F;
+var fastmath_mask: u8 = 0;
+var fastmath_trace_on: bool = false;
+// Row order: sin, cos, tan, atan2, exp, log. Columns (10 u32 per row):
+// [calls, bit_diff_calls, numeric_diff_calls, sign_flip_calls,
+//  max_same_sign_ulp, max_ulp_at_a, max_ulp_at_b,
+//  max_abs_bits, max_abs_at_a, max_abs_at_b].
+var fm_stats = [_]u32{0} ** 60;
+pub fn fastmathSet(on: bool) void { fastmath_mask = if (on) FM_ALL else 0; }
+pub fn fastmathGet() bool { return fastmath_mask != 0; }
+pub fn fastmathSetMask(mask: u32) u8 { fastmath_mask = @intCast(mask & FM_ALL); return fastmath_mask; }
+pub fn fastmathGetMask() u32 { return fastmath_mask; }
+pub fn fastmathTraceSet(on: bool) void { fastmath_trace_on = on; }
+pub fn fastmathStatsReset() void { fm_stats = [_]u32{0} ** 60; }
+pub fn fastmathStatsPtr() [*]u32 { return &fm_stats; }
+pub fn fastmathStatsN() u32 { return fm_stats.len; }
+inline fn useFastMath(bit: u8) bool {
+    if (comptime !engine_config.FASTMATH) return false;
+    return (fastmath_mask & bit) != 0;
+}
+inline fn fmAbsBits(b: u32) u32 { return b & 0x7FFF_FFFF; }
+inline fn fmOrdered(bits: u32) i64 {
+    const mag: i64 = @intCast(bits & 0x7FFF_FFFF);
+    return if ((bits & 0x8000_0000) != 0) -mag else mag;
+}
+inline fn fmUlpDiff(a: u32, b: u32) u32 {
+    if (a == b) return 0;
+    if (fmAbsBits(a) > 0x7F80_0000 and fmAbsBits(b) > 0x7F80_0000) return 0;
+    const ka = fmOrdered(a);
+    const kb = fmOrdered(b);
+    const diff: i64 = if (ka > kb) ka - kb else kb - ka;
+    const d: u64 = @intCast(diff);
+    return if (d > 0xFFFF_FFFF) 0xFFFF_FFFF else @intCast(d);
+}
+inline fn fmNote(idx: usize, old: f32, new: f32, a: f32, b: f32) void {
+    if (comptime !engine_config.FASTMATH) return;
+    if (!fastmath_trace_on) return;
+    const row = idx * 10;
+    fm_stats[row] +%= 1;
+    const ob: u32 = @bitCast(old);
+    const nb: u32 = @bitCast(new);
+    if (ob != nb) fm_stats[row + 1] +%= 1;
+    const ad: f32 = @abs(new - old);
+    if (ad == ad and ad > 0) {
+        fm_stats[row + 2] +%= 1;
+        const both_zero = fmAbsBits(ob) == 0 and fmAbsBits(nb) == 0;
+        const opp_sign = ((ob ^ nb) & 0x8000_0000) != 0;
+        if (opp_sign and !both_zero) {
+            fm_stats[row + 3] +%= 1;
+        } else {
+            const u = fmUlpDiff(ob, nb);
+            if (u > fm_stats[row + 4]) {
+                fm_stats[row + 4] = u;
+                fm_stats[row + 5] = @bitCast(a);
+                fm_stats[row + 6] = @bitCast(b);
+            }
+        }
+        const ab: u32 = @bitCast(ad);
+        if (ab > fm_stats[row + 7]) {
+            fm_stats[row + 7] = ab;
+            fm_stats[row + 8] = @bitCast(a);
+            fm_stats[row + 9] = @bitCast(b);
+        }
+    }
+}
+inline fn fsinPath(x: f32) f32 {
+    if (useFastMath(1)) {
+        const r = math_kernels.sin(x);
+        if (comptime engine_config.FASTMATH) { if (fastmath_trace_on) fmNote(0, fsin(x), r, x, 0); }
+        return r;
+    }
+    return fsin(x);
+}
+inline fn fcosPath(x: f32) f32 {
+    if (useFastMath(2)) {
+        const r = math_kernels.cos(x);
+        if (comptime engine_config.FASTMATH) { if (fastmath_trace_on) fmNote(1, fcos(x), r, x, 0); }
+        return r;
+    }
+    return fcos(x);
+}
+inline fn ftanPath(x: f32) f32 {
+    if (useFastMath(4)) {
+        const r = math_kernels.tan(x);
+        if (comptime engine_config.FASTMATH) { if (fastmath_trace_on) fmNote(2, fsin(x) / fcos(x), r, x, 0); }
+        return r;
+    }
+    return fsin(x) / fcos(x);
+}
+inline fn fexpPath(x: f32) f32 {
+    if (useFastMath(16)) {
+        const r = math_kernels.exp(x);
+        if (comptime engine_config.FASTMATH) { if (fastmath_trace_on) fmNote(4, fexp(x), r, x, 0); }
+        return r;
+    }
+    return fexp(x);
+}
+inline fn flogPath(x: f32) f32 {
+    if (useFastMath(32)) {
+        const r = math_kernels.log(x);
+        if (comptime engine_config.FASTMATH) { if (fastmath_trace_on) fmNote(5, @log(x), r, x, 0); }
+        return r;
+    }
+    return @log(x);
+}
+inline fn fatan2Path(y: f32, x: f32) f32 {
+    if (useFastMath(8)) {
+        const r = math_kernels.atan2(y, x);
+        if (comptime engine_config.FASTMATH) { if (fastmath_trace_on) fmNote(3, std.math.atan2(y, x), r, y, x); }
+        return r;
+    }
+    return std.math.atan2(y, x);
+}
 fn ftrunc(x: f32) f32 { return @floatFromInt(@as(i64, @intFromFloat(x))); }
 fn pushArg(v: u32) void {
     const n = rd(H_ARGC);
@@ -1575,14 +1698,14 @@ fn biMath(id: B, argc: u32) u32 {
         .math_floor => return fb(@floor(numOf(argAt(argc, 0)))),
         .math_ceil => return fb(@ceil(numOf(argAt(argc, 0)))),
         .math_round => return fb(@floor(numOf(argAt(argc, 0)) + 0.5)),
-        .math_sin => return fb(fsin(numOf(argAt(argc, 0)))),
-        .math_cos => return fb(fcos(numOf(argAt(argc, 0)))),
-        .math_tan => return fb(fsin(numOf(argAt(argc, 0))) / fcos(numOf(argAt(argc, 0)))),
+        .math_sin => return fb(fsinPath(numOf(argAt(argc, 0)))),
+        .math_cos => return fb(fcosPath(numOf(argAt(argc, 0)))),
+        .math_tan => return fb(ftanPath(numOf(argAt(argc, 0)))),
         .math_sqrt => return fb(@sqrt(numOf(argAt(argc, 0)))),
-        .math_exp => return fb(fexp(numOf(argAt(argc, 0)))),
-        .math_log => return fb(@log(numOf(argAt(argc, 0)))),
+        .math_exp => return fb(fexpPath(numOf(argAt(argc, 0)))),
+        .math_log => return fb(flogPath(numOf(argAt(argc, 0)))),
         .math_pow => return fb(fpow(numOf(argAt(argc, 0)), numOf(argAt(argc, 1)))),
-        .math_atan2 => return fb(std.math.atan2(numOf(argAt(argc, 0)), numOf(argAt(argc, 1)))),
+        .math_atan2 => return fb(fatan2Path(numOf(argAt(argc, 0)), numOf(argAt(argc, 1)))),
         .math_sign => {
             const a0 = numOf(argAt(argc, 0));
             return fb(if (a0 > 0) 1 else if (a0 < 0) -1 else a0);
@@ -3154,7 +3277,6 @@ fn readU16Array(v: u32, out: []u16) usize {
 // Handles and uniform-slot numbers come from the software path so the runtime
 // and the host agree on ids; rendering returns come from the real driver when
 // they can differ (compile/link status, logs, attrib locations).
-const engine_config = @import("engine_config.zig");
 pub const GLREAL_ON: bool = engine_config.DOMJS_GLREAL;
 extern "env" fn lila_gl_bridge(op: u32, a: u32, b: u32, c0: u32, d: u32, e: u32, f: u32) u32;
 var gl_real_on: bool = false;
@@ -6944,9 +7066,9 @@ fn opMath(kind_in: i64, a: f32, b: f32) u32 {
     const k: u32 = @intCast(@max(0, @min(20, kind_in)));
     return switch (k) {
         0 => fb(@abs(a)), 1 => fb(@floor(a)), 2 => fb(@ceil(a)), 3 => fb(@floor(a + 0.5)),
-        4 => fb(@min(a, b)), 5 => fb(@max(a, b)), 6 => fb(fsin(a)), 7 => fb(fcos(a)), 8 => fb(fsin(a) / fcos(a)),
-        9 => fb(@sqrt(a)), 10 => fb(@sqrt(a * a + b * b)), 11 => fb(fexp(a)), 12 => fb(@log(a)),
-        13 => fb(fpow(a, b)), 14 => fb(std.math.atan2(a, b)), 15 => fb(if (a > 0) 1 else if (a < 0) -1 else a),
+        4 => fb(@min(a, b)), 5 => fb(@max(a, b)), 6 => fb(fsinPath(a)), 7 => fb(fcosPath(a)), 8 => fb(ftanPath(a)),
+        9 => fb(@sqrt(a)), 10 => fb(@sqrt(a * a + b * b)), 11 => fb(fexpPath(a)), 12 => fb(flogPath(a)),
+        13 => fb(fpow(a, b)), 14 => fb(fatan2Path(a, b)), 15 => fb(if (a > 0) 1 else if (a < 0) -1 else a),
         else => V_UNDEF,
     };
 }
