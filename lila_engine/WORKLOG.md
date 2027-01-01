@@ -1,3 +1,50 @@
+# Slice A12.5b — iPhone touch blank: resize guard, touch gesture block, extra diag (2027-01-01)
+
+- Merge: `origin/main` (`5d91383`) merged into `agent/A12.5-ios` as `8a9ee99`
+  (conflict in `web/js_cart_ssa.html` resolved by keeping BOTH the E10.4b
+  `?fastmath=1` diag lines and the A12.5 diag/DPR/context-loss code). `main`
+  fast-forwarded to `8a9ee99`. No golden, pin, kernel or default changed.
+- **Clue**: the scene shows at the menu, the picture goes empty when the screen
+  is touched to play; desktop Chromium 390x844 DPR 3 is fine.
+- **Probe**: Node run of `lila_domjs_ssa.wasm` + `turbo_rush_ssa_html.libyte`
+  with a recording GL bridge and the host touch path (set name, pointerdown/up
+  on `#menu`, click `#menu`): 162 draws/frame at the menu, 233 draws/frame after
+  race start, `lila_js_error_code = 0`, `#menu` gets `hidden`, `#hud` shows,
+  speed/score rise. The cart does NOT clear the canvas or stop GL at race
+  start; the failure is in the host/browser layer. Race start via touch/click
+  path is therefore not the cause.
+- **Root cause: NOT PROVEN on device.** Remaining candidates, both touch-only on
+  iOS Safari: (1) the toolbar/URL bar fires a small height-only `resize` on
+  touch and the host reallocates the WebGL drawing buffer (`cv.width/height`),
+  the known iOS blank-canvas path; (2) system touch gestures (long-press
+  callout / pinch / double-tap zoom / context menu) act on the mirrored DOM
+  while a finger steers. Proof: `?diag=1` shows `resize` count + reason,
+  `skippedHeight`, canvas/backing/style sizes, visualViewport, loop state,
+  frames, last input. If it still fails with `skippedHeight > 0` and no
+  height-only backing change, the resize candidate is rejected.
+- **Host fixes** (`web/js_cart_ssa.html` only): iOS height-only resize guard
+  (keep backing store, stretch with explicit CSS px box; width/rotation and big
+  changes still resize; non-iOS unchanged); `gl.flush()` after a backing-store
+  change; `visualViewport` resize/scroll + `orientationchange` drive the same
+  guard; viewport meta `maximum-scale=1, user-scalable=no, viewport-fit=cover`,
+  `-webkit-touch-callout:none`, `touch-action:none` on live root/canvas, and
+  `preventDefault` for touchmove/pinch/gesture/dblclick/contextmenu outside
+  inputs. Context restore also re-sets the real GL viewport and flushes.
+- **Diag additions** (still inert without `?diag=1`): loop state + `live.frame`
+  + `framesRun`; resize count/age/reason/skippedHeight/vp css+backing; inner vs
+  visualViewport size/scale/offset + scroll; canvas connected/id/rect/display/
+  visibility; last input type (+pointer type)/target/age/count.
+- **Checks run**: script parse OK for both inline scripts; merge resolved with
+  both fastmath and A12.5 code present; `test_fp_rules.sh` PASS;
+  `freeze_goldens.sh --check` 124 zero drift; `test_e10_4b.sh` artifacts +
+  zero-drift + fp PASS (its export/live legs fail only: no `lilac` binary, no
+  Playwright); `git diff --check` clean. NOT run: `cargo test --release`,
+  `test_state_gate.sh`, `render_gate.sh --strict`, `test_export.sh
+  --checks-only` (no cargo/lilac), `test_a12_4.sh`/live browser (no Playwright),
+  `test_vdg_gate.sh` (pre-existing Turbo Rush report pin mismatch, untouched).
+  NOT verified: real iPhone Safari. Need from Sanad: screenshot of `?diag=1`
+  now.
+
 # Slice A12.5 — Turbo Rush SSA live host on iPhone: diagnostic + context-loss recovery + iOS DPR cap (2026-12-30)
 
 - Page touched: `lila_engine/web/js_cart_ssa.html` only. Branch `agent/A12.5-ios`

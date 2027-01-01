@@ -57,6 +57,11 @@ per-call opcode ring. Fields:
 - `lila_js_error_code`: when the wasm exports it (`n/a` otherwise).
 - `draws/frame` and `total`: draw calls (opcodes 32/33) counted in the bridge.
 - `contextlost ev` / `contextrestored ev`: event counts, age, status message.
+- `loop`: live loop state (`running`/`STOPPED`/`idle`), `live.frame`, `framesRun`.
+- `resize`: resize event count, age, reason, height-only skips, vp css/backing.
+- `viewport`: inner size, visualViewport size/scale/offset, scroll position.
+- `canvas dom`: connected flag, id, CSS rect, display, document visibility.
+- `last input`: last real event type (+ pointer type), target id/tag, age, count.
 - `last5 GL`: last five bridge opcodes with names.
 
 ## 4. Context-loss handling
@@ -85,7 +90,36 @@ per-call opcode ring. Fields:
   new cap 2 = 780x1688 = 1,316,640 px (saves 1,645,800 px, 44.5% remain).
   Other viewports scale by the same 2.25x area factor.
 
-## 6. Diagnostic URL
+## 7. Touch-time blanking (A12.5b)
+
+Clue from the device: the scene shows at the menu and goes empty when the
+screen is touched to play. A Node probe of the SSA wasm cart with a recording
+GL bridge started the race through the same touch path
+(`lila_js_host_pointer_handle` + `lila_js_host_click_handle`) and got 162
+draws/frame at the menu and 233 draws/frame after race start, with
+`lila_js_error_code = 0`. So the cart does not clear the screen or stop issuing
+GL frames at race start; the failure is in the host/browser layer.
+
+Host fixes (safe for every path, default rendering unchanged):
+
+- iOS height-only resize guard: Safari's toolbar/URL bar fires small
+  height-only `resize` events around touch. Reallocating the WebGL drawing
+  buffer there is the known iOS blank-canvas path, so on iOS a small
+  height-only change keeps the backing store and stretches the canvas with CSS
+  (explicit CSS box). Width changes (rotation) and big changes still resize.
+  Non-iOS resizes exactly as before.
+- Explicit canvas CSS width/height in px on resize + `gl.flush()` after a
+  backing-store change, so iOS recomposites the canvas layer.
+- `visualViewport` resize/scroll and `orientationchange` also drive the same
+  guard; `resize` count and reason show in `?diag=1`.
+- iOS system touch gestures blocked: viewport meta
+  `maximum-scale=1, user-scalable=no, viewport-fit=cover`,
+  `-webkit-touch-callout:none`, `touch-action:none` on the live root/canvas,
+  `touchmove`/pinch `gesturestart`/`dblclick`/`contextmenu` `preventDefault`
+  outside inputs. Inputs keep native text selection.
+- Context restore now also sets the real GL viewport and flushes.
+
+## 8. Diagnostic URL
 
 - `https://lila-web-one.vercel.app/js_cart_ssa?live=1&gl=real&cart=turbo_rush_ssa_html.libyte&wasm=lila_domjs_ssa.wasm&diag=1`
 - Old-DPR reproduction on the same build:

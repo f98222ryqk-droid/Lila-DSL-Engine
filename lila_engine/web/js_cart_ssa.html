@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>LILA ENGINE — Turbo Rush SSA cart host</title>
 <style>
   :root { color-scheme: dark; }
@@ -10,7 +10,8 @@
     margin: 0; min-height: 100%; background: #05080c; color: #9ad;
     font: 13px/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
     display: flex; flex-direction: column; align-items: center; justify-content: center;
-    user-select: none; touch-action: manipulation;
+    user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+    touch-action: manipulation; overscroll-behavior: none;
   }
   main { padding: 16px; display: flex; flex-direction: column; align-items: center; gap: 8px; }
   body > main > h1 { margin: 0; font-size: 15px; font-weight: 600; color: #9cf; letter-spacing: .04em; }
@@ -29,10 +30,11 @@
   html.compare body main { padding: 0; gap: 0; display: block; }
   html.compare h1, html.compare #hud, html.compare #controls, html.compare #status, html.compare #banner { display: none !important; }
   /* live browser bridge (?live=1): full-window game surface */
-  html.live, html.live body { margin: 0 !important; padding: 0 !important; width: 100%; height: 100%; overflow: hidden !important; display: block !important; min-height: 0 !important; overscroll-behavior: none; }
+  html.live, html.live body { margin: 0 !important; padding: 0 !important; width: 100%; height: 100%; overflow: hidden !important; display: block !important; min-height: 0 !important; overscroll-behavior: none; touch-action: none; -webkit-user-select: none; -webkit-touch-callout: none; }
   html.live body > main { display: none !important; }
-  html.live #lila-live-root { position: fixed; inset: 0; overflow: hidden; }
-  html.live canvas#c { position: fixed !important; inset: 0 !important; width: 100% !important; height: 100% !important; display: block !important; touch-action: none; background: #000; z-index: 0; }
+  html.live #lila-live-root { position: fixed; inset: 0; overflow: hidden; touch-action: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+  html.live canvas#c { position: fixed !important; inset: 0 !important; display: block !important; touch-action: none; -webkit-touch-callout: none; -webkit-user-select: none; background: #000; z-index: 0; }
+  html.live input, html.live textarea { -webkit-user-select: text; user-select: text; touch-action: manipulation; }
 </style>
 </head>
 <body>
@@ -161,6 +163,19 @@ function effectiveDpr() {
 let hostContextLost = false;
 let lostEventCount = 0, restoredEventCount = 0;
 let lastLostEventAt = 0, lastRestoredEventAt = 0, lastLostStatus = "";
+// A12.5b: touch/input and viewport state for the ?diag=1 readout and the iOS
+// height-only resize guard (Safari toolbar/keyboard).
+let resizeCount = 0, lastResizeAt = 0, resizeReason = "", skippedHeightResizes = 0;
+let lastInputKind = "", lastInputAt = 0, lastInputOn = "", inputEventCount = 0;
+let vpCssW = 0, vpCssH = 0, vpBackingW = 0, vpBackingH = 0, vpResizeAt = 0;
+function liveNoteInput(ev) {
+  inputEventCount++;
+  lastInputAt = performance.now();
+  const t = ev && ev.target;
+  const tid = t && (t.id || t.tagName || "");
+  lastInputKind = String((ev && ev.type) || "") + (ev && ev.pointerType ? ":" + ev.pointerType : "");
+  lastInputOn = String(tid || "");
+}
 const GL_OP_NAMES = ["", "createShader", "shaderSource", "compileShader", "getShaderParameter", "getShaderInfoLog", "createProgram", "attachShader", "linkProgram", "getProgramParameter", "getProgramInfoLog", "useProgram", "getAttribLocation", "getUniformLocation", "enableVertexAttribArray", "vertexAttribPointer", "createBuffer", "bindBuffer", "bufferDataF32", "bufferDataU16", "uniformMatrix4fv", "uniform3f", "uniform3fv", "uniform4fv", "uniform2f", "uniform1f", "uniform1i", "clearColor", "clear", "enable", "disable", "viewport", "drawElements", "drawArrays"];
 const GL_ERR_NAMES = { 0: "NO_ERROR", 1280: "INVALID_ENUM", 1281: "INVALID_VALUE", 1282: "INVALID_OPERATION", 1285: "OUT_OF_MEMORY", 1286: "INVALID_FRAMEBUFFER_OPERATION", 37442: "CONTEXT_LOST_WEBGL" };
 const diag = diagMode ? { el: null, errCode: 0, errName: "NO_ERROR" } : null;
@@ -665,15 +680,49 @@ function liveNowExports() {
   const need = ["lila_js_live_viewport", "lila_js_host_click_handle", "lila_js_host_pointer_handle", "lila_js_host_set_value", "lila_js_dom_snapshot_build", "lila_js_dom_snapshot_ptr", "lila_js_audio_enable", "lila_js_audio_log_count", "lila_js_audio_log_ptr", "lila_js_audio_log_clear"];
   for (const n of need) if (typeof ex[n] !== "function") fail(`wasm is missing live bridge export "${n}" — rebuild web/lila_domjs_glreal.wasm with scripts/build_web_js_wasm.sh --glreal`);
 }
-function liveApplyViewport() {
+function liveApplyViewport(reason) {
   if (!live) return;
+  if (reason) resizeReason = reason;
+  const cssW = Math.max(1, Math.round(window.innerWidth) || 1);
+  const cssH = Math.max(1, Math.round(window.innerHeight) || 1);
   const dpr = effectiveDpr();
-  const W = Math.max(1, Math.round(window.innerWidth * dpr));
-  const H = Math.max(1, Math.round(window.innerHeight * dpr));
-  if (cv.width !== W) cv.width = W;
-  if (cv.height !== H) cv.height = H;
-  if (ex && typeof ex.lila_js_live_viewport === "function") ex.lila_js_live_viewport(window.innerWidth, window.innerHeight, dpr);
+  const W = Math.max(1, Math.round(cssW * dpr));
+  const H = Math.max(1, Math.round(cssH * dpr));
+  if (cssW === vpCssW && cssH === vpCssH && W === vpBackingW && H === vpBackingH && cv.width === W && cv.height === H) return;
+  // A12.5b: on iOS Safari the toolbar/URL bar fires height-only resizes
+  // (small height change, same width, e.g. when a touch collapses the bar).
+  // Reallocating the WebGL drawing buffer on that event is the known iOS
+  // blank-canvas path, so keep the existing backing store and let CSS stretch
+  // it to the new box. Width changes (rotation) and big changes still resize.
+  if (iosUA && vpCssW > 0 && cssW === vpCssW && cssH !== vpCssH && Math.abs(cssH - vpCssH) <= 220) {
+    skippedHeightResizes++;
+    resizeReason = (reason ? reason + "+" : "") + "ios-height-only-skip";
+    cv.style.width = cssW + "px";
+    cv.style.height = cssH + "px";
+    vpCssW = cssW; vpCssH = cssH;
+    if (diagMode) diagRefresh(true);
+    return;
+  }
+  const changed = cv.width !== W || cv.height !== H;
+  if (changed) { cv.width = W; cv.height = H; }
+  // Explicit CSS size (the same box as the fixed 100% layer) makes iOS
+  // recompute the canvas layer after a backing-store change.
+  cv.style.width = cssW + "px";
+  cv.style.height = cssH + "px";
+  if (ex && typeof ex.lila_js_live_viewport === "function") ex.lila_js_live_viewport(cssW, cssH, dpr);
   if (realGl) realGl.viewport(0, 0, cv.width, cv.height);
+  vpCssW = cssW; vpCssH = cssH; vpBackingW = cv.width; vpBackingH = cv.height;
+  if (changed) {
+    vpResizeAt = performance.now();
+    if (realGl) { try { realGl.flush(); } catch (_) {} }
+  }
+}
+function liveViewportEvent(reason) {
+  if (!live) return;
+  resizeCount++;
+  lastResizeAt = performance.now();
+  liveApplyViewport(reason);
+  if (diagMode) diagRefresh(true);
 }
 function liveUnlock() {
   if (!live) return;
@@ -1042,13 +1091,18 @@ function diagRefresh(force) {
     "math path: " + (fastmathActive ? "E10.4 fast kernels (" + fastmathLabel + ")" : "current path") + fastmathSuffix,
     "wasm: " + wasmUrl,
     "ctxLost: " + lost + " | hostFlag: " + String(hostContextLost),
-    "canvas: " + cv.width + "x" + cv.height + " css " + window.innerWidth + "x" + window.innerHeight,
+    "canvas: " + cv.width + "x" + cv.height + " css " + window.innerWidth + "x" + window.innerHeight + " style " + (cv.style.width || "?") + "x" + (cv.style.height || "?"),
     "dpr: device " + rawDpr + " eff " + effectiveDpr() + " cap " + (dprCap === null ? "none" : dprCap) + (iosUA ? " (iOS)" : "") + (dprCapExplicit !== null ? " (?dpr=" + dprCapExplicit + ")" : ""),
     "glErr: " + diag.errCode + " " + diag.errName,
     "lila_js_error_code: " + jsErr,
     "draws/frame: " + st.lastFrameDraws + " (live " + st.frameDraws + ") total: " + st.totalDraws,
     "contextlost ev: " + lostEventCount + " last " + fmtAge(lastLostEventAt) + (lastLostStatus ? " msg=" + lastLostStatus : ""),
     "contextrestored ev: " + restoredEventCount + " last " + fmtAge(lastRestoredEventAt),
+    "loop: " + (live ? (live.stopped ? "STOPPED" : (live.loopRunning ? "running" : "idle")) : "no-live") + " | live.frame " + (live ? live.frame : 0) + " framesRun " + framesRun,
+    "resize: " + resizeCount + " last " + fmtAge(lastResizeAt) + " (" + (resizeReason || "none") + ") skippedHeight " + skippedHeightResizes + " | vp css " + vpCssW + "x" + vpCssH + " backing " + vpBackingW + "x" + vpBackingH,
+    "viewport: inner " + window.innerWidth + "x" + window.innerHeight + " vv " + (window.visualViewport ? Math.round(window.visualViewport.width) + "x" + Math.round(window.visualViewport.height) + " scale " + (Number(window.visualViewport.scale) || 1).toFixed(2) + " off " + Math.round(window.visualViewport.offsetLeft) + "," + Math.round(window.visualViewport.offsetTop) : "n/a") + " scroll " + (window.scrollX | 0) + "," + (window.scrollY | 0),
+    "canvas dom: connected " + (cv.isConnected ? "yes" : "NO") + " id " + cv.id + " rect " + Math.round(cv.getBoundingClientRect().width) + "x" + Math.round(cv.getBoundingClientRect().height) + " display " + getComputedStyle(cv).display + " vis " + (document.visibilityState || "?"),
+    "last input: " + (lastInputKind || "none") + " on " + (lastInputOn || "-") + " " + fmtAge(lastInputAt) + " | count " + inputEventCount,
     "last5 GL: " + (ops || "(none)"),
   ];
   if (diag.el) diag.el.textContent = lines.join("\n");
@@ -1064,14 +1118,31 @@ function liveBoot() {
   document.head.appendChild(live.cssEl);
   live.stopped = false;
   live.loopRunning = false;
-  liveApplyViewport();
-  window.addEventListener("resize", () => { if (live) liveApplyViewport(); });
-  window.addEventListener("pointerdown", (e) => { if (!live) return; liveUnlock(); livePointer(e); }, true);
-  window.addEventListener("pointermove", (e) => { if (live) livePointer(e); }, true);
-  window.addEventListener("pointerup", (e) => { if (live) livePointer(e); }, true);
-  window.addEventListener("pointercancel", (e) => { if (live) livePointer(e); }, true);
-  window.addEventListener("click", (e) => { if (live) { liveUnlock(); liveClick(e); } }, true);
-  window.addEventListener("keydown", (e) => { if (live) { liveUnlock(); live.counts.key++; } }, true);
+  liveApplyViewport("boot");
+  window.addEventListener("resize", () => liveViewportEvent("window-resize"));
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener("resize", () => liveViewportEvent("visual-resize"));
+    window.visualViewport.addEventListener("scroll", () => liveViewportEvent("visual-scroll"));
+  }
+  window.addEventListener("orientationchange", () => { if (live) setTimeout(() => liveViewportEvent("orientation"), 150); });
+  window.addEventListener("pointerdown", (e) => { if (!live) return; liveNoteInput(e); liveUnlock(); livePointer(e); }, true);
+  window.addEventListener("pointermove", (e) => { if (live) { liveNoteInput(e); livePointer(e); } }, true);
+  window.addEventListener("pointerup", (e) => { if (live) { liveNoteInput(e); livePointer(e); } }, true);
+  window.addEventListener("pointercancel", (e) => { if (live) { liveNoteInput(e); livePointer(e); } }, true);
+  window.addEventListener("click", (e) => { if (live) { liveNoteInput(e); liveUnlock(); liveClick(e); } }, true);
+  window.addEventListener("keydown", (e) => { if (live) { liveNoteInput(e); liveUnlock(); live.counts.key++; } }, true);
+  window.addEventListener("touchstart", (e) => { if (live) liveNoteInput(e); }, { capture: true, passive: true });
+  window.addEventListener("touchend", (e) => { if (live) liveNoteInput(e); }, { capture: true, passive: true });
+  window.addEventListener("touchcancel", (e) => { if (live) liveNoteInput(e); }, { capture: true, passive: true });
+  // A12.5b: keep iOS system touch gestures (page pinch-zoom, double-tap zoom,
+  // long-press callout, scroll, context menu) from covering or moving the game
+  // while a finger steers. Inputs keep their native text selection/caret.
+  const liveEditable = (t) => !!(t && t.tagName && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
+  window.addEventListener("touchmove", (e) => { if (!liveEditable(e.target) && e.cancelable) e.preventDefault(); }, { passive: false });
+  window.addEventListener("gesturestart", (e) => e.preventDefault(), { passive: false });
+  window.addEventListener("gesturechange", (e) => e.preventDefault(), { passive: false });
+  window.addEventListener("dblclick", (e) => e.preventDefault(), true);
+  window.addEventListener("contextmenu", (e) => { if (!liveEditable(e.target)) e.preventDefault(); }, true);
   window.addEventListener("input", (e) => {
     if (!live || !ex) return;
     const t = e.target;
@@ -1131,8 +1202,9 @@ async function initEngine() {
         try { ex.lila_js_glreal_set(1); } catch (_) {}
       }
       try { if (glBridge && glBridge.rebuild) glBridge.rebuild(); } catch (_) {}
+      if (realGl) { try { realGl.viewport(0, 0, cv.width, cv.height); realGl.flush(); } catch (_) {} }
       if (live) {
-        liveApplyViewport();
+        liveApplyViewport("context-restored");
         live.stopped = false;
         if (!live.loopRunning) requestAnimationFrame(liveLoop);
       }
