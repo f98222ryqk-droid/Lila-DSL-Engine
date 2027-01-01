@@ -1,3 +1,38 @@
+# Slice A12.5c — device diag read, CSS-vs-GL proof fields for the touch-blank bug (2027-01-01)
+
+- Page touched: `lila_engine/web/js_cart_ssa.html` only (opt-in `?diag=1`
+  additions), plus this log and `docs/IOS_LIVE_HOST_A12_5.md`. No cart, wasm,
+  compiler, runtime, golden, pin, kernel, default or gate script changed.
+- **Device read from Sanad's iPhone `?diag=1` screenshot** (after touching to
+  steer): `ctxLost false`, `hostFlag false`, `contextlost ev 0`,
+  `glErr 0 NO_ERROR`, `lila_js_error_code 0`, `draws/frame 234 (live 234)`,
+  `loop running live.frame 119`, `canvas 1640x2096 cvs 820x1048 dpr eff 2`,
+  `resize 2 (visual-resize) skippedHeight 0`, `viewport 820x1048 vv 820x1048`,
+  `canvas dom connected rect 820x1048`, `last input touchend on c`, HUD live
+  (score 40). Context loss, JS/GL error, stopped loop, dead canvas, wrong DPR
+  and the toolbar resize guard are all rejected. Only flat blue + sun glow show.
+- **Finding from source**: the sun glow is CSS, not GL. In
+  `demo/turbo_rush/turbo_rush_source.html` the body background is
+  `var(--sky)` (`#9FDDF7`), `.sun` is a fixed `radial-gradient` div at
+  `z-index:2` over the canvas, and `.vignette` is another `z-index:2` gradient.
+  The GL clear colour `(.62,.85,.96)` is `#9ED9F5`, near-identical to `--sky`.
+  So the screenshot does not prove GL drew the sky; the canvas may present no
+  pixels at all. Remaining split: non-finite camera/model matrices (world
+  draws issue 234 calls, no pixels) vs the canvas not presenting / only
+  clearing. The new diag fields tell them apart on the phone.
+- **Diag additions** (bridge checks run only when `?diag=1`): `gl state`
+  (viewport, scissor box, scissorTest, clear colour, depthTest, depthMask,
+  cull, blend src/dst); `mat4` (per-frame upload count, non-finite element
+  count, totals, last non-finite value + uniform name); `readPixels` 1x1 RGBA
+  at screen 0.5,0.75 in GL coords; `css over canvas @0.5,0.75` (mirrored
+  elements with z-index > 0 and a background covering the point); `sky/bg`
+  (body background, canvas CSS background/z-index).
+- **Checks run**: inline script parse OK; script extract run; `git diff
+  --check` clean; `test_fp_rules.sh` PASS; `freeze_goldens.sh --check` 124
+  zero drift. NOT run: cargo/lilac/Playwright legs (not present here). NOT
+  verified: real iPhone Safari. Need from Sanad: next `?diag=1` screenshot
+  after touching to steer.
+
 # Slice A12.5b — iPhone touch blank: resize guard, touch gesture block, extra diag (2027-01-01)
 
 - Merge: `origin/main` (`5d91383`) merged into `agent/A12.5-ios` as `8a9ee99`

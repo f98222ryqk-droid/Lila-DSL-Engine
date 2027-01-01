@@ -63,6 +63,8 @@ per-call opcode ring. Fields:
 - `canvas dom`: connected flag, id, CSS rect, display, document visibility.
 - `last input`: last real event type (+ pointer type), target id/tag, age, count.
 - `last5 GL`: last five bridge opcodes with names.
+- `gl state`, `mat4`, `readPixels`, `css over canvas @0.5,0.75`, `sky/bg`:
+  A12.5c fields, see section 9.
 
 ## 4. Context-loss handling
 
@@ -124,6 +126,39 @@ Host fixes (safe for every path, default rendering unchanged):
 - `https://lila-web-one.vercel.app/js_cart_ssa?live=1&gl=real&cart=turbo_rush_ssa_html.libyte&wasm=lila_domjs_ssa.wasm&diag=1`
 - Old-DPR reproduction on the same build:
   `...&wasm=lila_domjs_ssa.wasm&dpr=3&diag=1`
+
+## 9. A12.5c — device screenshot analysis and GL/CSS proof fields
+
+Sanad's iPhone `?diag=1` screenshot after touching to steer: `ctxLost: false`,
+`glErr: 0`, `lila_js_error_code: 0`, `draws/frame: 234`, `loop running`,
+`live.frame 119`, `canvas 1640x2096`, `vp 820x1048`, `resize 2 (visual-resize)
+skippedHeight 0`, `last input: touchend on c 5.84s ago`, HUD live (score 40).
+So context loss, JS/GL error, stopped loop, dead canvas and wrong backing size
+are all rejected. Only the flat blue sky + sun glow are visible.
+
+**Sun glow and blue sky come from CSS, not from GL.** In
+`demo/turbo_rush/turbo_rush_source.html`: `body{background:var(--sky)}` with
+`--sky:#9FDDF7`; `.sun` is a `position:fixed` div with a `radial-gradient` and
+`z-index:2` above the canvas; `.vignette` is another `z-index:2` gradient.
+The GL clear colour is `(.62,.85,.96)` = `#9ED9F5`, near-identical to `--sky`.
+Conclusion from the screenshot alone: the sun glow proves nothing about GL.
+The image is equally consistent with the WebGL canvas presenting no pixels at
+all (body sky visible through it) as with a GL clear that draws no world.
+
+New `?diag=1` lines (inert without the query string, default path unchanged):
+
+- `gl state`: `getParameter(VIEWPORT)`, `SCISSOR_BOX`, `SCISSOR_TEST`,
+  `COLOR_CLEAR_VALUE`, `DEPTH_TEST`, `DEPTH_WRITEMASK`, `CULL_FACE`, `BLEND`
+  and blend src/dst.
+- `mat4`: per-frame count of `uniformMatrix4fv` uploads and of non-finite
+  (NaN/Inf) elements, totals, and the last non-finite value with its uniform
+  name (checked in the bridge only when `?diag=1`).
+- `readPixels`: one 1x1 `gl.readPixels` RGBA at screen 0.5,0.75 converted to
+  GL coordinates.
+- `css over canvas @0.5,0.75`: mirrored CSS elements with `z-index > 0` and a
+  background/gradient covering that point (for Turbo Rush: `.sun` and
+  `.vignette`).
+- `sky/bg`: body background colour/image and canvas CSS background + z-index.
 
 ## 7. Checks and limits
 

@@ -268,6 +268,10 @@ function makeGlBridge(gl) {
   };
   let frameDraws = 0, lastFrameDraws = 0, totalDraws = 0;
   const recentOps = diagMode ? [] : null;
+  // A12.5c (diag only, ?diag=1): per-frame non-finite check on every matrix
+  // uploaded through uniformMatrix4fv. Inert (null, no checks) when ?diag=1 is
+  // absent, so the default path issues exactly the same calls as before.
+  const mtxDiag = diagMode ? { frameUploads: 0, total: 0, badFrame: 0, badTotal: 0, lastBad: null, lastName: "" } : null;
   const dv = new DataView(new ArrayBuffer(4));
   const f = (bits) => { dv.setUint32(0, bits >>> 0, true); return dv.getFloat32(0, true); };
   const rdStr = (ptr, len) => dec.decode(new Uint8Array(ex.memory.buffer, ptr, len));
@@ -285,6 +289,7 @@ function makeGlBridge(gl) {
     s.clearColor = [0, 0, 0, 1]; s.viewport = null; s.uniforms.clear();
     frameDraws = 0; lastFrameDraws = 0; totalDraws = 0;
     if (recentOps) recentOps.length = 0;
+    if (mtxDiag) { mtxDiag.frameUploads = 0; mtxDiag.total = 0; mtxDiag.badFrame = 0; mtxDiag.badTotal = 0; mtxDiag.lastBad = null; mtxDiag.lastName = ""; }
   }
   function reset() {
     clearObjects();
@@ -376,12 +381,14 @@ function makeGlBridge(gl) {
   function beginFrame() {
     lastFrameDraws = frameDraws;
     frameDraws = 0;
+    if (mtxDiag) { mtxDiag.frameUploads = 0; mtxDiag.badFrame = 0; }
   }
   function stats() {
     return {
       frameDraws, lastFrameDraws, totalDraws,
       recentOps: recentOps ? recentOps.slice() : [],
       shaders: meta.shaders.size, programs: meta.programs.size, buffers: meta.buffers.size, locs: meta.locs.size,
+      mtx: mtxDiag ? { frameUploads: mtxDiag.frameUploads, frameBad: mtxDiag.badFrame, total: mtxDiag.total, totalBad: mtxDiag.badTotal, lastBad: mtxDiag.lastBad, lastName: mtxDiag.lastName } : null,
     };
   }
   function callRaw(op, a, b, c, d, e, f6) {
@@ -456,6 +463,18 @@ function makeGlBridge(gl) {
       }
       case 20: {
         const m = new Float32Array(ex.memory.buffer, c, 16);
+        if (mtxDiag) {
+          mtxDiag.frameUploads++; mtxDiag.total++;
+          for (let i = 0; i < 16; i++) {
+            const v = m[i];
+            if (!Number.isFinite(v)) {
+              mtxDiag.badFrame++; mtxDiag.badTotal++;
+              mtxDiag.lastBad = (v !== v) ? "NaN" : String(v);
+              const lr = meta.locs.get(a);
+              mtxDiag.lastName = lr ? lr.name : ("h" + a);
+            }
+          }
+        }
         gl.uniformMatrix4fv(L(a), b !== 0, m);
         st.uniforms.set(a, { kind: 20, transpose: b !== 0, data: m.slice() });
         return 0;
@@ -1071,6 +1090,56 @@ function diagRefresh(force) {
   if (!diag.el) diagInit();
   let lost = "n/a";
   if (realGl) { try { lost = String(!!realGl.isContextLost()); } catch (_) { lost = "err"; } }
+  // A12.5c (diag only): live GL state, a road-pixel readback and the CSS
+  // overlay stack at the same point. The scene may be hidden by a CSS layer or
+  // the world draws may produce no pixels; these lines tell them apart.
+  let glState = "n/a", roadPixel = "n/a", overlays = "n/a", bgLine = "n/a";
+  if (realGl) {
+    try {
+      if (!realGl.isContextLost()) {
+        const vp = realGl.getParameter(realGl.VIEWPORT), sb = realGl.getParameter(realGl.SCISSOR_BOX);
+        const cc = realGl.getParameter(realGl.COLOR_CLEAR_VALUE);
+        const blend = realGl.isEnabled(realGl.BLEND);
+        const f4 = (a) => Array.from(a || []).map((x) => Number(x).toFixed(2)).join(",");
+        glState = "viewport " + [vp[0], vp[1], vp[2], vp[3]].join(",") + " scissor " + [sb[0], sb[1], sb[2], sb[3]].join(",") +
+          " scissorTest " + (realGl.isEnabled(realGl.SCISSOR_TEST) ? "on" : "off") +
+          " | clear " + f4(cc) + " depthTest " + (realGl.isEnabled(realGl.DEPTH_TEST) ? "on" : "off") +
+          " depthMask " + (realGl.getParameter(realGl.DEPTH_WRITEMASK) ? "true" : "false") +
+          " cull " + (realGl.isEnabled(realGl.CULL_FACE) ? "on" : "off") +
+          " blend " + (blend ? "on " + realGl.getParameter(realGl.BLEND_SRC_RGB) + "/" + realGl.getParameter(realGl.BLEND_DST_RGB) : "off");
+        const sx = Math.max(0, Math.min(cv.width - 1, Math.floor(cv.width * 0.5)));
+        const syScreen = Math.max(0, Math.min(cv.height - 1, Math.floor(cv.height * 0.75)));
+        const syGl = cv.height - 1 - syScreen;
+        const px = new Uint8Array(4);
+        realGl.readPixels(sx, syGl, 1, 1, realGl.RGBA, realGl.UNSIGNED_BYTE, px);
+        roadPixel = "screen 0.5,0.75 -> gl " + sx + "," + syGl + " rgba " + px[0] + "," + px[1] + "," + px[2] + "," + px[3];
+      } else { glState = "context lost"; roadPixel = "context lost"; }
+    } catch (e) { glState = "err " + String(e); roadPixel = "err"; }
+  } else { glState = "no real GL"; }
+  try {
+    const cx = window.innerWidth * 0.5, cy = window.innerHeight * 0.75;
+    const found = [];
+    const kids = (live && live.root) ? live.root.querySelectorAll("*") : [];
+    for (const el of kids) {
+      if (el === cv) continue;
+      const cs = getComputedStyle(el);
+      if (cs.display === "none" || cs.visibility === "hidden") continue;
+      const z = parseInt(cs.zIndex, 10);
+      if (!(z > 0)) continue;
+      const rc = el.getBoundingClientRect();
+      if (!(rc.left <= cx && rc.right >= cx && rc.top <= cy && rc.bottom >= cy)) continue;
+      const hasBg = cs.backgroundColor !== "rgba(0, 0, 0, 0)" || (cs.backgroundImage && cs.backgroundImage !== "none");
+      if (!hasBg) continue;
+      const id = el.id ? "#" + el.id : "";
+      const cl = (typeof el.className === "string" && el.className.trim()) ? "." + el.className.trim().split(/\s+/).join(".") : "";
+      found.push(el.tagName.toLowerCase() + id + cl + " z" + z + (cs.backgroundImage !== "none" ? " grad" : " " + cs.backgroundColor));
+      if (found.length >= 3) break;
+    }
+    overlays = found.length ? found.join(" ; ") : "none";
+    const bcs = getComputedStyle(document.body), ccs = getComputedStyle(cv);
+    bgLine = "body bg " + bcs.backgroundColor + (bcs.backgroundImage !== "none" ? " +img" : "") +
+      " | canvas css bg " + ccs.backgroundColor + " z " + ccs.zIndex;
+  } catch (_) {}
   if (realGl) {
     try {
       const ec = realGl.getError() | 0;
@@ -1103,6 +1172,11 @@ function diagRefresh(force) {
     "viewport: inner " + window.innerWidth + "x" + window.innerHeight + " vv " + (window.visualViewport ? Math.round(window.visualViewport.width) + "x" + Math.round(window.visualViewport.height) + " scale " + (Number(window.visualViewport.scale) || 1).toFixed(2) + " off " + Math.round(window.visualViewport.offsetLeft) + "," + Math.round(window.visualViewport.offsetTop) : "n/a") + " scroll " + (window.scrollX | 0) + "," + (window.scrollY | 0),
     "canvas dom: connected " + (cv.isConnected ? "yes" : "NO") + " id " + cv.id + " rect " + Math.round(cv.getBoundingClientRect().width) + "x" + Math.round(cv.getBoundingClientRect().height) + " display " + getComputedStyle(cv).display + " vis " + (document.visibilityState || "?"),
     "last input: " + (lastInputKind || "none") + " on " + (lastInputOn || "-") + " " + fmtAge(lastInputAt) + " | count " + inputEventCount,
+    "gl state: " + glState,
+    "mat4: " + (st.mtx ? ("frame " + st.mtx.frameUploads + " bad " + st.mtx.frameBad + " | total " + st.mtx.total + " bad " + st.mtx.totalBad + " | lastBad " + (st.mtx.lastBad === null ? "none" : st.mtx.lastBad + " @ " + st.mtx.lastName)) : "n/a"),
+    "readPixels: " + roadPixel,
+    "css over canvas @0.5,0.75: " + overlays,
+    "sky/bg: " + bgLine,
     "last5 GL: " + (ops || "(none)"),
   ];
   if (diag.el) diag.el.textContent = lines.join("\n");
